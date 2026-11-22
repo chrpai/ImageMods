@@ -13,16 +13,17 @@ Tested on a C64 Ultimate running Image BBS 3.0, with the emulated SwiftLink at 3
 
 | File | What it is |
 |---|---|
-| `src/build.sh` | Builds `src/zmodem.prg`, **the release module** (upload and download, fills $C000-$CAFE), and `src/zmodem-log.prg`, an upload-only test build. After every call, the test build writes a log to `ZMLOG` (SEQ, device 8, drive 0). The GitHub Action builds and tests both on every push. Every push to `main` that passes also publishes them as a new GitHub release. |
+| `src/build.sh` | Builds `src/zmodem.prg`, **the release module** (upload and download, fills $C000-$CAFE), and `src/zmodem-log.prg`, an upload-only test build. After every call, the test build writes a log to `ZMLOG` (SEQ, device 8, drive 0). The GitHub Action builds and tests both on every push. Every push to `main` that passes also publishes them as a new GitHub release, along with `zmodem.d81` and `zmodem.zip`. |
 | `s.m.protos.seq` | The stock Image 3.0 `s.m.protos` with the Zmodem line added (raw SEQ data). Also included in each release. |
 | `s.protos.seq` | The protocol help text callers can read online: Image's stock text plus a Zmodem paragraph (raw SEQ data). |
 | `src/` | ca65 source (`zmodem.s`), linker configs (`zmf.cfg` for the full build, `zm.cfg` for the test build), and `build.sh`. Needs cc65. |
 | `test/` | Test harness. It runs the module in a 6502 emulator (py65) against real `sz`/`rz` from lrzsz. |
+| `tools/mkd81.py` | Builds the release disk image `zmodem.d81` with the exact C64 file names. The GitHub Action runs it. |
 | `diag/` | `zmlog5.py` decodes the test build's log. `muterz.py` wraps `rz` so it goes quiet after ZEOF, the way SyncTERM does when a file's size doesn't match. |
 
 ## Install
 
-1. Download `++ zmodem.prg` from the latest GitHub release and copy it as `++ zmodem` to the drive the BBS loads `++ XMODEM` from (`dr=5`).
+1. Download `zmodem.d81` from the latest GitHub release. It holds `++ ZMODEM`, `S.M.PROTOS` and `S.PROTOS` under their exact C64 names, so you can copy them straight to the BBS drives. GitHub turns spaces in release asset names into dots, which is why the module isn't offered as a lone `++ zmodem` file. The release also has `zmodem.zip` with `++ zmodem.prg`, `++ zmodem-log.prg`, `s.m.protos.seq` and `s.protos.seq` under their full names, and `zmodem.prg` on its own. If you use the lone PRG, rename it to `++ zmodem`. Copy `++ zmodem` to the drive the BBS loads `++ XMODEM` from (`dr=5`).
 2. Replace `s.m.protos` on the drive the BBS reads it from (`dr=1`, see `sub.protos` line 60035) with the one in this folder. It's the stock file with one line added at the end:
 
    ```

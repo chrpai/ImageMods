@@ -24,12 +24,15 @@ jobs:
         run: |
           python3 tests.py 't_download_single(60000)' 't_download_batch()' 't_upload_single(30720)' 't_upload_batch()' | tee out.txt
           ! grep -q MISMATCH out.txt
-      - name: Name the PRGs for the BBS disk
+      # GitHub turns spaces in asset names into dots, so the exact
+      # C64 names go inside a D81 image and a zip.
+      - name: Package
         run: |
           mkdir dist
-          cp src/zmodem.prg "dist/++ zmodem.prg"
-          cp src/zmodem-log.prg "dist/++ zmodem (log test build).prg"
-          cp s.m.protos.seq s.protos.seq dist/
+          python3 tools/mkd81.py dist/zmodem.d81 "++ ZMODEM=src/zmodem.prg" \
+            "S.M.PROTOS=s.m.protos.seq:seq" "S.PROTOS=s.protos.seq:seq"
+          python3 -c "import zipfile; z=zipfile.ZipFile('dist/zmodem.zip','w',zipfile.ZIP_DEFLATED); [z.write(a,b) for a,b in [('src/zmodem.prg','++ zmodem.prg'),('src/zmodem-log.prg','++ zmodem-log.prg'),('s.m.protos.seq','s.m.protos.seq'),('s.protos.seq','s.protos.seq')]]; z.close()"
+          cp src/zmodem.prg src/zmodem-log.prg s.m.protos.seq s.protos.seq dist/
       - uses: actions/upload-artifact@v4
         with:
           name: zmodem
