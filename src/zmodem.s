@@ -105,10 +105,9 @@ entry:  inx
         beq go_rhdr
         dex
         bne fn_get
-        tya                     ; &,16,4,f: telnet unless f=2
-        and #2
-        lsr
-        eor #1
+        tya                     ; &,16,4,f: bit 0 = telnet unless f
+        eor #2                  ; has 2; bit 1 = skip the size count
+        lsr                     ; when f has 4
         sta option
         rts
 .ifdef LOGB
@@ -1262,17 +1261,19 @@ rfh:    lda #10
         cmp #ZFIN
         bne rferr
         jsr finack
-        jmp abort
+rfab:   jmp abort
 rffile: jsr recvdata            ; repeated ZFILE: our ZRPOS was lost
         jmp rfpos
 rferr:  lda chk                  ; bad subpacket after an early write
-        beq :+
 .ifdef LOGB
+        beq :+
         lda #$01
         jsr lgev
-.endif
         jmp abort
 :
+.else
+        bne rfab
+.endif
 .ifdef LOGB
         lda #$05
         jsr lgev
@@ -1383,6 +1384,9 @@ scan:   lda #0
 :       sta fsz,x
         dex
         bpl :-
+        lda option              ; f=4/6: no count, size 0 (instant start,
+        and #2                  ; but SyncTERM says "Incomplete download"
+        bne tsx1                ; and stops a batch after one file)
         ldx #2
         jsr CHKIN
 sc1:    jsr CHRIN
@@ -1510,10 +1514,10 @@ to5:    lda #10
 :       ora #2                  ; ZRINIT (repeat), ZSINIT, ZACK: wait,
         cmp #ZACK               ; resend on timeout
         beq to5
-        jmp abort               ; ZABORT, ZFERR, ZFIN, ZCAN ...
+        bne to6a                ; ZABORT, ZFERR, ZFIN, ZCAN ...
 to6:    dec retry
         bne to4
-        jmp abort
+to6a:   jmp abort
 to7:    lda hdr+1               ; resume request (ZRPOS > 0): skip file
         ora hdr+2
         ora hdr+3
@@ -1606,13 +1610,13 @@ tx4:    lda #20
         beq tx4                 ; leftover from ZFILE, ignore
         cmp #ZNAK
         beq tx5                 ; receiver saw a bad header: resend
-        jmp abort
+        bne tx5a
 tx7:    jsr cmppos
         bne tx6                 ; ZRPOS past our buffer start: treat as ack
 tx5:    jsr incbad              ; resend this buffer
         dec retry
         bne tx3
-        jmp abort
+tx5a:   jmp abort
 tx6:    jsr addpos
         jsr incgood
         lda eof
@@ -1815,7 +1819,8 @@ dgend:
 ; ---------------------------------------------------------------------------
 ; variables (kept across calls while the module stays loaded)
 ; ---------------------------------------------------------------------------
-option:  .byte 1                ; bit 0 = telnet (IAC) mode; on unless f=2
+option:  .byte 1                ; bit 0 = telnet (IAC) mode, on unless f=2;
+                                ; bit 1 = no size count (f=4 or 6)
 good:    .byte 0,0
 bad:     .byte 0,0
 pos:     .byte 0,0,0,0

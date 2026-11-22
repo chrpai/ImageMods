@@ -4,7 +4,8 @@ from harness import BBS, petscii
 W = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'work')
 random.seed(1)
 def opt(bbs):
-    bbs.call(4, 1 if os.environ.get('TELNET') == '1' else 2)
+    f = os.environ.get('OPTF')   # option digit override, e.g. 4 = no size count
+    bbs.call(4, int(f) if f else 1 if os.environ.get('TELNET') == '1' else 2)
     return bbs
 def fresh(n):
     d = os.path.join(W, n); shutil.rmtree(d, ignore_errors=True); os.makedirs(d); return d
