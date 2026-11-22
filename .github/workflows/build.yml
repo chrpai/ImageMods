@@ -1,0 +1,46 @@
+name: build
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cc65, lrzsz, py65
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cc65 lrzsz
+          pip install py65
+      - name: Assemble both builds
+        run: sh src/build.sh
+      - name: Emulator tests
+        working-directory: test
+        env: { TELNET: "1", SWL: "1", ZPRG: ../src/zmodem.prg }
+        run: |
+          python3 tests.py 't_download_single(60000)' 't_download_batch()' 't_upload_single(30720)' 't_upload_batch()' | tee out.txt
+          ! grep -q MISMATCH out.txt
+      - name: Name the PRGs for the BBS disk
+        run: |
+          mkdir dist
+          cp src/zmodem.prg "dist/++ zmodem.prg"
+          cp src/zmodem-log.prg "dist/++ zmodem (log test build).prg"
+          cp s.m.protos.seq s.protos.seq dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zmodem
+          path: dist/
+      - name: Release (every push to main)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Build ${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          generate_release_notes: true
+          files: dist/*
