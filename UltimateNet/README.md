@@ -1,4 +1,4 @@
-# UltimateNetImageBBS
+# Ultimate Net driver
 
 Ultimate Net for Image BBS: an RS232 driver for Image BBS 3.0 that talks TCP through the network interface of a C64 Ultimate (or Ultimate 64 / Ultimate-II+), using the Ultimate Command Interface (UCI), instead of the emulated SwiftLink and its modem emulation.
 
@@ -26,7 +26,7 @@ Image's RS232 drivers live at $0800 with a jump table (init, enable, disable, ge
 - **Not the RAM under the ROMs.** Image keeps parts of its ML in the RAM under the KERNAL and the I/O area and swaps them in and out ($CB00), so all of $D000-$FFFF is taken.
 - **REU (optional):** with an REU, the driver queues output the Ultimate can't take yet in $8000-$FFFF of REU bank 0, up to 128 blocks of 255 bytes. The Zmodem module uses REU address 0 and 64 KB up, so they don't collide. The driver keeps the REU registers as it found them, in case the module was setting them up when the NMI came.
 - **UCI use:** from a CIA2 timer NMI, about 60 times a second, and from the main program, with the NMI masked, when the send buffer fills. Writes carry up to 255 bytes and reads up to 255. A write runs on in the Ultimate while the buffer fills again: the driver collects its status just before its next command, or on the next tick, so the C64 doesn't sit idle waiting for each one. Every KERNAL disk call goes through the driver's hooks, which finish any command of the driver's first. The NMI is masked whenever Image disables the driver and while a disk channel is the current input or output.
-- **The HyperSpeed KERNAL's file data is left alone.** After a CHKIN on a disk file, the KERNAL leaves the file's data waiting in the UCI and reads it byte by byte with CHRIN, across CLRCHN and the next CHKIN, until the file is done or the KERNAL's next disk command. While anything that isn't the driver's own is waiting there, or the KERNAL is building a command ($029E bit 7), the driver sends and reads nothing. Output waits in the send buffer and then the REU queue. That's what happens while Image shows a menu, and the caller gets it once the file is closed. Earlier versions took that data out of the way, which ended the file early, so callers never saw menus. Data still waiting half a second after the last disk CHKIN counts as left over, and the NMI ends it, so a file Image stopped reading can't hold the network up for good.
+- **The HyperSpeed KERNAL's file data is left alone.** After a CHKIN on a disk file, the KERNAL leaves the file's data waiting in the UCI and reads it byte by byte with CHRIN, across CLRCHN and the next CHKIN, until the file is done or the KERNAL's next disk command. While anything that isn't the driver's own is waiting there, or the KERNAL is building a command ($029E bit 7), the driver sends and reads nothing. Output waits in the send buffer and then the REU queue. That's what happens while Image shows a menu, and the caller gets it once the file is closed. Earlier versions took that data out of the way, which ended the file early, so callers never saw menus. Data still waiting half a second after the last disk CHKIN counts as left over, and the NMI ends it, so a file Image stopped reading can't hold the network up for good. (3 ticks was tried and broke Zmodem downloads.)
 - **Link to the relay:** bytes both ways, $FF doubled. From the relay, $FF $01 / $FF $00 is carrier on / off. From the driver, $FF $02 says hello and $FF $00 means DTR dropped (hang up).
 - **Relay address:** the modem init string becomes the relay address (`host:port`, port 6400 by default). `sub.modem` puts it into the driver's config block ("UN" at $0812, then port, request flag and host name) each time Image sets up the modem, and only asks the driver to reconnect when it changed. Until the relay is reached, the driver answers every AT command with OK itself, so Image's modem setup goes through.
 
@@ -69,6 +69,10 @@ Image's RS232 drivers live at $0800 with a jump table (init, enable, disable, ge
 | `i/lo.login` | 4052, 4105, 4111-4118, 4150, 4170-4174, 4194 | Streamlined login: no "Press RETURN" step or "Login:" prompt; the options (`!`, `*`, `M`, `X`, and `I` at the console) are listed once and typed at the handle prompt; three failed logins log the caller off; a login that matches no account skips the security check (its long pause and bell) |
 | `i/lo.new` | 4062 | No bell at "Press RETURN To Continue" |
 | `i.lo` | 3107 | Console login (F7) goes straight to the login; `I` there is instant login |
+
+## Punter
+
+Image's own `++ punter` works with this driver, at about 500 cps. [`../Punter`](../Punter) has a patch for it that reads downloads into the REU first and polls through the driver. Through `control` with A = $FD, it tells the driver a transfer is waiting, so the driver reads on demand and sends queued output on each poll.
 
 ## Build and test
 

@@ -156,12 +156,14 @@ class C64:
         c64 = m[0xdf02] | m[0xdf03] << 8
         ra = m[0xdf04] | m[0xdf05] << 8 | m[0xdf06] << 16
         n = m[0xdf07] | m[0xdf08] << 8 or 0x10000
+        fixc = m[0xdf0a] & 0x80; fixr = m[0xdf0a] & 0x40   # fixed addresses
         for i in range(n):
-            r = (ra + i) % len(self.reu); c = (c64 + i) & 0xffff
+            r = (ra + (0 if fixr else i)) % len(self.reu); c = (c64 + (0 if fixc else i)) & 0xffff
             if cmd & 3 == 0: self.reu[r] = m[c]
             elif cmd & 3 == 1: m[c] = self.reu[r]
         self.dmas += 1
-        c64 = (c64 + n) & 0xffff; ra = (ra + n) & 0xffffff  # registers move on
+        if not fixc: c64 = (c64 + n) & 0xffff               # registers move on
+        if not fixr: ra = (ra + n) & 0xffffff
         m[0xdf02] = c64 & 0xff; m[0xdf03] = c64 >> 8
         m[0xdf04] = ra & 0xff; m[0xdf05] = ra >> 8 & 0xff; m[0xdf06] = ra >> 16
         m[0xdf07] = 1; m[0xdf08] = 0
@@ -354,6 +356,21 @@ reads = len(net.reads)
 for _ in range(50): c.get_all()
 check('...no READs from get after it', len(net.reads) == reads, len(net.reads) - reads)
 
+# a protocol tells the driver a transfer is waiting (control $FD, patched
+# Punter on every poll): short codes are read at once, no tick needed
+net, c = linked()
+c.tick(40)                                # quiet line, nothing flowing
+net.remote = list(b'S/B')
+got = b''
+for _ in range(10):
+    c.call(0x080f, 0xfd)
+    got += c.get_all()
+check('control $FD: get reads at once (no ticks)', got == b'S/B', got)
+net.sent = []
+c.put(b'ACK')                             # a code goes out...
+c.call(0x080f, 0xfd); c.get_all()         # ...and the protocol polls
+check('...a code just sent goes out on the poll, not the tick', bytes(net.sent) == b'ACK', net.sent)
+
 # not while a disk channel is current
 net, c = linked()
 net.remote = [0x41] * 40
@@ -391,7 +408,9 @@ c.chkin_disk(); c.clrchn()
 net.foreign = True; net.fchunks = 5
 menu = bytes(i % 247 for i in range(3000))
 c.put(menu)
-c.tick(10)
+for _ in range(10):                       # Image reads on: a CHKIN per
+    c.chkin_disk(); c.clrchn()            # character, so many per tick
+    c.tick(1)
 check('menu: the KERNAL\'s file data left alone', net.foreign and net.fchunks == 5)
 check('...nothing sent meanwhile', net.sent == [], len(net.sent))
 check('...the output parked in the REU', c.mem[sym['qcount']] == 11, c.mem[sym['qcount']])

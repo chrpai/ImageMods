@@ -13,7 +13,8 @@
 ; Same entry points, KERNAL hooks, receive ring indices and carrier flag as
 ; Image's own SwiftLink driver, so ml 3.0 and the protocols work unchanged:
 ;   $0800 init, $0803 enable, $0806 disable, $0809 get, $080C put,
-;   $080F control (A=$FE drop DTR = hang up; the rest is ignored)
+;   $080F control (A=$FE drop DTR = hang up; A=$FD a transfer is running:
+;   get reads on demand for half a second; the rest is ignored)
 ;   ring indices: $029B head (written here), $029C tail (moved by get)
 ;   carrier: $D009 = $10 carrier, $00 no carrier, as Image's SwiftLink driver
 ;   sets it (ml 3.0 turns $10 into bit 7 of $07F1, online)
@@ -310,14 +311,6 @@ put:
 	ldy save_y
 	rts
 
-;======================================================================
-; control: A = $FE drops DTR: the relay hangs up. The rest is ignored.
-
-control:
-	cmp #$fe
-	bne :+
-	inc dtr
-:	rts
 
 ; queue A. When the buffer is full: send it (if the UCI is ours), else
 ; park it in the REU queue; else (no REU, queue full) the byte is dropped.
@@ -995,7 +988,11 @@ get_more:
 	stx save_x
 	jsr nmi_off
 	jsr settle		; finish ours (a READ there fills the ring)
-	ldy TAIL
+	lda txlen		; output waiting: send it now. A protocol that
+	beq :+			; polls is waiting for the answer to it (a
+	jsr flush		; handshake code, a short block), so it
+	jsr settle		; shouldn't wait for the tick
+:	ldy TAIL
 	cpy HEAD
 	bne :+
 	jsr rd_start		; still empty: read now
@@ -1038,3 +1035,17 @@ counters:
 :	dex
 	bpl :--
 	rts
+
+; control: A = $FE drops DTR: the relay hangs up. A = $FD: a protocol is
+; waiting for data (patched Punter calls it with every poll): get reads at
+; once for the next half second, as while a stream comes in, so short
+; handshake codes don't wait for the tick. The rest is ignored.
+control:
+	cmp #$fe
+	bne :+
+	inc dtr
+:	cmp #$fd
+	bne :+
+	lda #FLOW
+	sta flow
+:	rts
