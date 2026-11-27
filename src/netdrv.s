@@ -26,13 +26,19 @@
 ; setup goes through.
 ;
 ; Memory: $0800-$0BFF (Image's RS232 driver and buffer pages), $CF00-$CFFF
-; (more code and the 32 byte receive ring) and $1764-$177F (variables);
-; Image 3.0 uses neither of the last two.
+; (more code) and $1764-$177F (variables), which Image 3.0 doesn't use, and
+; $9C00-$9FFF (code at $9C00 and $9F00, the 256 byte receive ring at
+; $9D00, the send buffer at $9E00): the patched im keeps BASIC below $9C00, and the loader
+; won't install the driver otherwise. With an REU, $8000-$FFFF of its bank
+; 0 queues output the UCI can't take yet (the Zmodem module uses REU
+; address 0 and 64K up).
 ;
-; The UCI is used from the CIA2 timer A NMI (about 60 a second). That NMI is
+; The UCI is used from the CIA2 timer A NMI (about 60 a second), and from
+; the main program (NMI masked) when the send buffer fills. The NMI is
 ; masked while Image has the driver disabled and while a disk channel is
-; open, so it never runs into the KERNAL's own UCI traffic (SoftIEC with the
-; HyperSpeed KERNAL). The main program touches the UCI only with it masked.
+; current. The HyperSpeed KERNAL keeps a disk file's data waiting in the
+; UCI between CHRINs; that is left alone (see uci_begin), and output waits
+; in the buffer and the REU queue until the UCI is free.
 
 .setcpu "6502"
 
@@ -57,6 +63,7 @@ N_WRITE	= $11
 HEAD	= $029b
 TAIL	= $029c
 CARRIER	= $d009
+RASTER	= $d012
 ICR2	= $dd0d
 TA2LO	= $dd04
 TA2HI	= $dd05
@@ -70,7 +77,15 @@ DFLTO	= $9a
 FA	= $ba
 
 LATCH	= 16421		; ~60 ticks a second on PAL, ~62 on NTSC
-TXMAX	= 24
+TXBUF	= $9e00		; send buffer, 255 bytes (+ its length, for the REU)
+RING_AT	= $9d00		; receive ring, 256 bytes
+REUCMD	= $df01
+REUREGS	= $df02		; $DF02-$DF0A: C64 address, REU address, length...
+QBASE	= $80		; REU send queue: $8000-$FFFF in bank 0, 128 blocks
+QMASK	= $7f
+FLOW	= 30		; ticks after the last data in which get reads at once
+STALE	= 30		; ticks after the last disk CHKIN before a reply
+			; still waiting in the UCI counts as left over
 HOSTMAX	= 30
 
 ; states
@@ -225,6 +240,8 @@ h_ckout: sty hook_y
 @other:	jsr disable
 	cpy #DFLTI
 	bne :+
+	lda #STALE		; a disk file being read: its data in the UCI
+	sta fresh		; is the KERNAL's for a while
 	jsr old_chkin
 	jmp @done
 :	jsr old_ckout
@@ -250,18 +267,13 @@ get:
 	ldy TAIL
 	cpy HEAD
 	beq @none
-	lda ring,y
+	lda RING_AT,y
 	iny
-	cpy #32
-	bcc :+
-	ldy #0
-:	sty TAIL
+	sty TAIL
 	ldy save_y
 	clc
 	rts
-@none:	ldy save_y
-	sec
-	rts
+@none:	jmp get_more
 
 ;======================================================================
 ; put: A = byte. Keeps A, X and Y.
@@ -284,9 +296,14 @@ put:
 	jmp @out
 @link:	lda save_a
 	jsr tx_add
+	lda save_a
 	cmp #$ff		; $FF goes out doubled
-	bne @out
+	bne :+
 	jsr tx_add
+:	ldx txlen		; full: send it now (or park it)
+	inx
+	bne @out
+	jsr txroom
 @out:	jsr nmi_on
 	lda save_a
 	ldx save_x
@@ -301,6 +318,23 @@ control:
 	bne :+
 	inc dtr
 :	rts
+
+; queue A. When the buffer is full: send it (if the UCI is ours), else
+; park it in the REU queue; else (no REU, queue full) the byte is dropped.
+tx_add:
+	ldx txlen
+	cpx #255
+	bcc @put
+	pha
+	jsr txroom
+	pla
+	ldx txlen
+	cpx #255
+	bcs @rts
+@put:	sta TXBUF,x
+	inx
+	stx txlen
+@rts:	rts
 
 ;======================================================================
 ; NMI
@@ -329,13 +363,17 @@ nmi:
 
 ; one step of the link, at most one new UCI command
 tick:
+	jsr counters
 	lda pend
 	beq @idle
 	lda UCTL		; our command still running?
 	and #ST_STATE
 	cmp #ST_BUSY
 	beq :+
-	jmp complete
+	jsr complete		; done: finish it, and go on at once
+	lda pend		; (unless that started something)
+	beq @idle
+	rts
 :	inc age
 	bne @rts
 	dec age_hi		; ~17 seconds: give up
@@ -370,23 +408,26 @@ tick:
 	lda #$00
 	jsr tx_add
 :	lda txlen
+	ora qcount
 	beq :+
 	jmp flush
 :	lda gap			; after an empty read, wait a little
 	beq :+
 	dec gap
 @rts:	rts
-:	lda TAIL		; room in the ring: tail - head - 1
+:
+; start a READ for what fits in the ring (also from get_more)
+rd_start:
+	lda TAIL		; room in the ring: tail - head - 1
 	clc
 	sbc HEAD
-	and #$1f
-	cmp #8
-	bcc @rts		; (almost) full: TCP holds the relay back
+	cmp #16
+	bcc rd_rts		; (almost) full: TCP holds the relay back
 	pha
 	lda #N_READ
 	jsr uci_cmd
 	pla
-	bcs @rts
+	bcs rd_rts
 	sta UCMD
 	lda #0
 	sta UCMD
@@ -398,7 +439,7 @@ start:	sta pend
 	sta age
 	lda #4
 	sta age_hi
-	rts
+rd_rts:	rts
 
 ; the link is gone (or a command of ours hung)
 lost:
@@ -415,7 +456,16 @@ retry_in:
 
 ; our command finished
 complete:
-	lsr pend		; 1: READ, 2: OPEN_TCP
+	lda pend
+	cmp #4
+	bne @rd
+	lda #0			; 4: WRITE. Only its status
+	sta pend
+	jsr uci_finish
+	bne @bad
+	rts
+@bad:	jmp bad_stat
+@rd:	lsr pend		; 1: READ, 2: OPEN_TCP
 	bcs collect
 	lda #0
 	sta pend
@@ -453,8 +503,7 @@ collect:
 	bne @stat		; $FFFF: no data
 	lda cnt
 	beq @stat
-	lda #0			; not empty: read again at once
-	sta gap
+	jsr gotdata		; not empty: read again at once
 @byte:	jsr col_wait
 	bcs @stat
 	lda URESP
@@ -509,6 +558,9 @@ close:
 	lda #0
 	sta CARRIER
 	sta txlen
+	sta qcount
+	sta qhead
+	sta qtail
 	lda state
 	cmp #S_LINK
 	bne @rts		; no socket
@@ -533,31 +585,6 @@ uci_cmd:
 	lda sock
 	sta UCMD
 @rts:	rts
-
-; get the UCI ready for a command and send the target byte
-; C=1: busy with a command of somebody else, try later.
-; A reply nobody took (the prefetch the HyperSpeed KERNAL keeps open after
-; a CHKIN) is ended first; the Ultimate keeps the file position.
-uci_begin:
-	lda UCTL
-	and #ST_ERR
-	beq :+
-	lda #CLRERR
-	sta UCTL
-:	lda UCTL
-	and #ST_STATE
-	beq @go
-	cmp #ST_BUSY
-	beq @busy
-	lda #ACC
-	sta UCTL
-	jsr uci_idle
-@go:	lda #NET
-	sta UCMD
-	clc
-	rts
-@busy:	sec
-	rts
 
 ; push, wait, finish. Z=1: 00,OK
 uci_exec:
@@ -597,7 +624,7 @@ uci_finish:
 .segment "VARS"		; $1764-$177F, unused by Image 3.0
 vars:
 state:	.res 1
-pend:	.res 1		; 1 READ, 2 OPEN_TCP running
+pend:	.res 1		; 1 READ, 2 OPEN_TCP, 4 WRITE running
 off:	.res 1		; bit 7: disabled
 dtr:	.res 1		; DTR dropped, not told yet
 innmi:	.res 1
@@ -608,7 +635,7 @@ age:	.res 1
 age_hi:	.res 1
 cnt:	.res 1
 esc:	.res 1
-txlen:	.res 1
+txlen:	.res 1		; bytes in TXBUF
 save_a:	.res 1
 save_x:	.res 1
 save_y:	.res 1
@@ -618,15 +645,62 @@ nbad:	.res 1		; bad statuses so far
 errs:	.res 1		; bad statuses in a row
 tail:	.res 2		; status: the last two characters
 hook_y:	.res 1		; Y across CHKIN / CHKOUT
+rline:	.res 1		; raster line last seen (wait timing)
 vars_end:
 
 .segment "BUF"
-txbuf:	.res TXMAX
+qcount:	.res 1		; blocks in the REU queue
+qhead:	.res 1
+qtail:	.res 1
+fresh:	.res 1		; ticks left in which UCI data is the KERNAL's
+flow:	.res 1		; ticks left in which data counts as flowing
+reu:	.res 1		; $80: REU present
+rsave:	.res 9		; the REU registers, kept across our transfers
 
 ;======================================================================
 ; $CF00: more code, then the receive ring ($CFE0, 32 bytes)
 
 .segment "HIGH"
+
+; get the UCI ready for a command and send the target byte
+; C=1: the UCI is somebody else's, try later.
+; A reply waiting that isn't ours is the HyperSpeed KERNAL's: the rest of a
+; disk file it reads with CHRIN, across CLRCHN and the next CHKIN. Taking it
+; would end the file early (a menu would stop), so it is left alone while
+; the file is being read. Only when it is still there STALE ticks after the
+; last CHKIN does the NMI end it (the KERNAL would otherwise end it at its
+; next disk command; the Ultimate keeps the file position).
+uci_begin:
+	lda UCTL
+	and #ST_ERR
+	beq :+
+	lda #CLRERR
+	sta UCTL
+:	bit $029e		; the KERNAL is building a command
+	bmi @later
+@st:	lda UCTL
+	and #ST_STATE
+	beq @go
+	cmp #ST_BUSY
+	beq @busy
+	lda innmi		; somebody's reply: left over?
+	beq @later
+	lda fresh
+	bne @later
+	lda #ACC		; yes: acknowledge until the UCI is idle
+	sta UCTL
+	bne @st
+@go:	lda #NET
+	sta UCMD
+	clc
+	rts
+@busy:	lda innmi		; in the NMI: maybe the KERNAL's own command,
+	bne @later		; which can't finish while we wait; try later
+	jsr uci_wait		; else ours: wait
+	jmp @st
+@later:	sec
+	rts
+
 
 ; a READ or WRITE of ours came back with an error. The Ultimate can fumble
 ; one while SoftIEC is busy with the disk; the socket is still fine. Only
@@ -666,63 +740,41 @@ open_relay:
 @later:	lda #2
 	jmp retry_in
 
-; queue A; send the queue when it is full (UCI ours: NMI masked, or in it)
-tx_add:
-	ldx txlen
-	sta txbuf,x
-	inx
-	stx txlen
-	cpx #TXMAX
-	bcc :+
-	pha
-	jsr settle
-	jsr flush
-	pla
-:	rts
 
 ; next reply byte? C=1: none. Waits a moment, as the flag can drop while
 ; the Ultimate is still filling the reply.
 col_wait:
-	ldy #0
+	ldy #45			; ~3 ms
 :	bit UCTL
 	bmi @yes
-	dey
+	jsr line
 	bne :-
 	sec
 	rts
 @yes:	clc
 	rts
 
+; Waits are timed by the VIC's raster line, not by loop passes: Zmodem and
+; others switch the C64U's turbo on, and a loop count then lasts only a
+; fraction of the time. Y-1 and Z=1 at 0 if a line has passed; else Z=0.
+line:	lda RASTER
+	cmp rline
+	beq @no
+	sta rline
+	dey
+	rts
+@no:	lda #1
+	rts
+
 ; A into the receive ring (dropped if full)
 ring_put:
 	ldy HEAD
-	sta ring,y
+	sta RING_AT,y
 	iny
-	cpy #32
-	bcc :+
-	ldy #0
-:	cpy TAIL
+	cpy TAIL
 	beq :+
 	sty HEAD
 :	rts
-
-; send the transmit queue
-flush:
-	lda #N_WRITE
-	jsr uci_cmd
-	bcs @rts
-	ldx #0
-:	lda txbuf,x
-	sta UCMD
-	inx
-	cpx txlen
-	bne :-
-	lda #0
-	sta txlen
-	jsr uci_exec
-	beq @rts
-	jmp bad_stat
-@rts:	rts
 
 ; wait for a running command of ours and finish it (NMI masked)
 settle:
@@ -734,29 +786,28 @@ settle:
 
 ; wait while busy, at most ~1 s; then abort
 uci_wait:
-	ldx #0
+	ldx #60			; 60 x 256 lines
+	ldy #0
 :	lda UCTL
 	and #ST_STATE
 	cmp #ST_BUSY
 	bne idle_rts
-	dey
+	jsr line
 	bne :-
 	dex
 	bne :-
 	lda #ABRT
 	sta UCTL
 uci_idle:
-	ldy #0
+	ldy #50			; ~3 ms
 :	lda UCTL
 	and #ST_STATE|ACC
 	beq idle_rts
-	dey
+	jsr line
 	bne :-
 idle_rts:
 	rts
 
-.segment "RING"
-ring:	.res 32
 
 ;======================================================================
 ; init runs once, at boot: the loader copies it to $CA00 (Image's protocol
@@ -795,7 +846,18 @@ init:
 	sta HEAD
 	sta TAIL
 	sta CARRIER		; no carrier ($00)
-	lda #$7f
+	lda #$55		; REU there? (its registers keep what is
+	sta REUREGS		; written; nothing at $DF02 otherwise)
+	lda #$aa
+	sta REUREGS+1
+	cmp REUREGS+1
+	bne :+
+	lda REUREGS
+	cmp #$55
+	bne :+
+	lda #$80
+	sta reu
+:	lda #$7f
 	sta ICR2		; no CIA2 NMIs but ours
 	lda #<LATCH
 	sta TA2LO
@@ -805,3 +867,174 @@ init:
 	sta CRA2
 	jmp enable
 
+;======================================================================
+; $9C00: more code. im (patched) keeps BASIC below $9C00; the loader
+; checks that before it installs the driver.
+
+.segment "XCODE"
+
+; make room in a full send buffer: send it, else park it in the REU
+txroom:
+	jsr settle
+	jsr flush
+	lda txlen
+	beq @rts
+	bit reu
+	bpl @rts		; no REU: the caller drops the byte
+	lda qcount
+	bmi @rts		; queue full (128): dropped
+	jsr stash
+@rts:	rts
+
+; send the REU queue's oldest block, else the buffer, in one WRITE
+flush:
+	lda txlen
+	ora qcount
+	beq @rts
+	lda #N_WRITE
+	jsr uci_cmd
+	bcs @rts
+	lda qcount
+	beq @send
+	lda txlen		; the buffer is newer: park it behind
+	beq :+
+	jsr stash
+:	ldx qhead		; the oldest block into the buffer
+	lda #$91		; fetch, now
+	jsr reu_dma
+	lda TXBUF+255
+	sta txlen
+	inc qhead
+	dec qcount
+@send:	ldx #0
+	cpx txlen
+	beq @ex
+:	lda TXBUF,x
+	sta UCMD
+	inx
+	cpx txlen
+	bne :-
+@ex:	lda #0
+	sta txlen
+	lda #4			; the WRITE runs on while we fill the buffer
+	jmp start		; again; settle / the NMI finish it
+@rts:	rts
+
+; the buffer (and its length) to the queue's next block
+stash:
+	lda txlen
+	sta TXBUF+255
+	ldx qtail
+	lda #$90		; stash, now
+	jsr reu_dma
+	inc qtail
+	inc qcount
+	lda #0
+	sta txlen
+	rts
+
+; A = REU command, X = block: TXBUF page <-> REU $8000 + X*256 (bank 0).
+; The REU registers are kept: the Zmodem module may be setting them up for
+; its own transfer when the NMI comes.
+reu_dma:
+	pha
+	ldy #8
+:	lda REUREGS,y
+	sta rsave,y
+	dey
+	bpl :-
+	lda #<TXBUF
+	sta REUREGS		; C64 address
+	lda #>TXBUF
+	sta REUREGS+1
+	lda #0
+	sta REUREGS+2		; REU address
+	sta REUREGS+4		; bank 0
+	sta REUREGS+5		; length $0100
+	sta REUREGS+8		; both addresses count up
+	txa
+	and #QMASK
+	ora #QBASE
+	sta REUREGS+3
+	lda #1
+	sta REUREGS+6
+	pla
+	sta REUCMD
+	ldy #8
+:	lda rsave,y
+	sta REUREGS,y
+	dey
+	bpl :-
+	rts
+
+
+;======================================================================
+; $9F00: more code (copied by the loader too)
+
+.segment "XCODE2"
+
+; get found the ring empty. While data is flowing (some came in during the
+; last half second), read again right now instead of waiting for the next tick:
+; a transfer then goes as fast as the UCI answers, not 60 reads a second.
+; Not while the driver is off or a disk channel is current, nor when the
+; line is quiet (an idle BBS polls get all the time).
+get_more:
+	lda state
+	cmp #S_LINK
+	bne @none
+	lda flow
+	beq @none		; quiet
+	lda off
+	bmi @none		; off
+	lda DFLTI
+	cmp #4
+	bcs @none
+	lda DFLTO
+	cmp #4
+	bcs @none
+	stx save_x
+	jsr nmi_off
+	jsr settle		; finish ours (a READ there fills the ring)
+	ldy TAIL
+	cpy HEAD
+	bne :+
+	jsr rd_start		; still empty: read now
+	jsr settle
+:	jsr nmi_on
+	ldx save_x
+	ldy TAIL
+	cpy HEAD
+	beq @none
+	lda RING_AT,y
+	iny
+	sty TAIL
+	ldy save_y
+	clc
+	rts
+@none:	ldy save_y
+	sec
+	rts
+
+; a READ brought data (cnt bytes): read again at once. A stream (32 bytes
+; or more at once: an upload) counts as flowing, so get reads on its own;
+; keys typed don't, or every character Image prints would wait for a READ
+; (Image looks for a key after each one).
+gotdata:
+	lda #0
+	sta gap
+	lda cnt
+	cmp #32
+	bcc :+
+	lda #FLOW
+	sta flow
+:	rts
+
+; per tick: count down fresh (disk data) and flow (data coming in)
+counters:
+	ldx #1
+:	lda fresh,x
+	beq :+
+	dec fresh,x
+:	dex
+	bpl :--
+	rts

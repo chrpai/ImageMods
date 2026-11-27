@@ -3,9 +3,10 @@
 
     python3 tools/patch_image.py IN_DIR OUT_DIR
 
-IN_DIR holds the PRG files as they are on the BBS: im, sub.modem,
-i/IM.modem (as "i_IM.modem" or "i-IM.modem"), i.t. OUT_DIR gets patched
-copies under the same names. Needs petcat (VICE).
+IN_DIR holds the PRG files as they are on the BBS: im, sub.modem, i.t,
+i.lo, and i/IM.modem, i/lo.login, i/lo.new (an "i/" name also as "i_..."
+or "i-..."). OUT_DIR gets patched copies under the same names; modules
+not found are skipped. Needs petcat (VICE).
 
 Each change names the line it replaces and what that line must say now.
 If a line was changed by other mods, the module is left alone and the
@@ -29,6 +30,16 @@ PATCHES = {
     # else the SwiftLink driver on an Ultimate, the user port elsewhere
     'im': {
         'replace': {
+            # no bells: the connect banner (during terminal detection) and
+            # the new mail notice rang the caller's bell
+            3150: ('x=48:gosub1:&,2,2:c1$="{clr}{f6}{CTRL-G}"+a$+"{f6}{f6}":x=49:gosub1:&,2,2:c2$="{f6}{f6}"+a$+"{f6}{f6}"',
+                   'x=48:gosub1:&,2,2:c1$="{clr}{f6}"+a$+"{f6}{f6}":x=49:gosub1:&,2,2:c2$="{f6}{f6}"+a$+"{f6}{f6}"'),
+            4064: ('&"\\h9\\h9\\h7ed!{f6}{f6}{wht}{CTRL-G}You Have New E-Mail Waiting:{f6}{f6}{grn}Read Now? ":gosub96',
+                   '&"\\h9\\h9\\h7ed!{f6}{f6}{wht}You Have New E-Mail Waiting:{f6}{f6}{grn}Read Now? ":gosub96'),
+            # BASIC ends at $9C00, not $A000: the network driver has more
+            # code, its receive ring and its send buffer at $9C00-$9FFF
+            3002: ('open131,2,134,chr$(6):poke248,203:poke250,204:poke56,160:poke52,160',
+                   'open131,2,134,chr$(6):poke248,203:poke250,204:poke56,156:poke52,156'),
             3096: ('dr=5:gosub4:a$=dr$+"ml.rs232":&,7,dv%,2:&,16,a',
                    'b$="":ifa=2thengosub3520:gosub3526'),
             3097: ('z3$="Reading System Info...":gosub3404',
@@ -144,6 +155,14 @@ PATCHES = {
             # three failed logins and the caller is logged off (was five)
             4174: '&"{f6}{f6}Too many failed login attempts.{f6}":goto4020',
         },
+    },
+    # new user: no bell at "Press RETURN To Continue"
+    'i/lo.new': {
+        'replace': {
+            4062: ('&"{f6}Press RETURN To Continue.{f6}{f6}: {CTRL-G}\\i1"',
+                   '&"{f6}Press RETURN To Continue.{f6}{f6}: \\i1"'),
+        },
+        'add': {},
     },
     # console login (F7): no "RETURN for normal or I for instant" question;
     # straight to the login, where I is one of the options

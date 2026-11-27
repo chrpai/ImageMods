@@ -28,8 +28,8 @@ jobs:
       - name: Driver tests
         run: python3 test/test_netdrv.py
 
-      - name: Patch script compiles
-        run: python3 -m py_compile tools/patch_image.py
+      - name: Patch scripts compile
+        run: python3 -m py_compile tools/patch_image.py tools/patch_ml.py
 
       - uses: actions/upload-artifact@v4
         with:

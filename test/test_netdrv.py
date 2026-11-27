@@ -31,8 +31,15 @@ class FakeNet:
         self.opens = []; self.closes = []; self.reads = []
         self.open_ok = True
         self.foreign = False      # a reply of somebody else is waiting
+        self.fchunks = 0          # ...and this many more chunks after it
+        self.fbusy = 0
+        self.slow = 0             # extra busy status reads for every command
+        self.reu = True           # the C64 has an REU
     def status(self, a):
         if self.foreign:
+            if self.fbusy > 0:            # the Ultimate fetching the next chunk
+                self.fbusy -= 1
+                return 0x10
             return 0x20 | 0x80
         if self.state == 1:
             if self.busy > 0:
@@ -49,9 +56,13 @@ class FakeNet:
         if v & 1:
             self.run(self.cmd); self.cmd = []; self.state = 1
         if v & 2:
-            self.state = 0; self.data = []; self.stat = []; self.foreign = False
+            self.state = 0; self.data = []; self.stat = []
+            if self.foreign and self.fchunks > 0:
+                self.fchunks -= 1; self.fbusy = 3
+            else:
+                self.foreign = False
     def reply(self, data, stat=b"00,OK", busy=0):
-        self.data = list(data); self.stat = list(stat); self.busy = busy
+        self.data = list(data); self.stat = list(stat); self.busy = busy + self.slow
     def run(self, c):
         assert c[0] == 3, c
         op = c[1]
@@ -101,6 +112,17 @@ class C64:
         self.icr_flag = 0
         mem.subscribe_to_write([0xdd0d], self.icr_write)
         mem.subscribe_to_read([0xdd0d], self.icr_read)
+        # the VIC's raster line moves on by itself (the driver times its
+        # waits by it); here one line per read
+        self.raster = 0
+        self.rstep = 1; self.rcount = 0   # reads per raster line (more: a faster CPU)
+        def raster(a):
+            self.rcount += 1
+            if self.rcount >= self.rstep:
+                self.rcount = 0
+                self.raster = (self.raster + 1) & 0xff
+            return self.raster
+        mem.subscribe_to_read([0xd012], raster)
         # KERNAL vectors: recognisable values, and stubs that return
         for v in range(0x0318, 0x0334, 2):
             mem[v] = 0x00; mem[v + 1] = 0xe0 + (v - 0x318) // 2
@@ -117,7 +139,40 @@ class C64:
         mem[0xf30f] = 0xa9; mem[0xf310] = 0x00; mem[0xf311] = 0x60   # FINDFN: found
         mem[0xf31f] = 0x60                                         # SETFN
         mem[CARRIER] = 0x55
+        mem[0x38] = 0x9c                   # BASIC ends at $9C00 (patched im)
+        # REU (REU=0 in the environment of a C64: none). Registers at
+        # $DF02-$DF0A keep what is written; a write to $DF01 with bit 7 runs
+        # the transfer.
+        self.reu = bytearray(1 << 20) if net.reu else None
+        self.dmas = 0
+        if self.reu is not None:
+            mem.subscribe_to_write([0xdf01], self.dma)
+        else:
+            mem.subscribe_to_read(list(range(0xdf00, 0xdf0b)), lambda a: 0xff)
         self.m = MPU(memory=mem)
+    def dma(self, a, cmd):
+        if not cmd & 0x80: return cmd
+        m = self.mem
+        c64 = m[0xdf02] | m[0xdf03] << 8
+        ra = m[0xdf04] | m[0xdf05] << 8 | m[0xdf06] << 16
+        n = m[0xdf07] | m[0xdf08] << 8 or 0x10000
+        for i in range(n):
+            r = (ra + i) % len(self.reu); c = (c64 + i) & 0xffff
+            if cmd & 3 == 0: self.reu[r] = m[c]
+            elif cmd & 3 == 1: m[c] = self.reu[r]
+        self.dmas += 1
+        c64 = (c64 + n) & 0xffff; ra = (ra + n) & 0xffffff  # registers move on
+        m[0xdf02] = c64 & 0xff; m[0xdf03] = c64 >> 8
+        m[0xdf04] = ra & 0xff; m[0xdf05] = ra >> 8 & 0xff; m[0xdf06] = ra >> 16
+        m[0xdf07] = 1; m[0xdf08] = 0
+        return cmd & 0x7f
+    def chkin_disk(self):
+        """CHKIN on a disk file (logical file 2, device 8), as Image does
+        before it reads a menu"""
+        self.mem[0xba] = 8
+        self.call(self.mem[0x31e] | self.mem[0x31f] << 8, 0, 2, 0)
+    def clrchn(self):
+        self.call(self.mem[0x322] | self.mem[0x323] << 8)
     def icr_write(self, a, v):
         if v & 0x80: self.icr_mask |= v & 0x7f
         else: self.icr_mask &= ~v & 0x7f
@@ -191,6 +246,11 @@ def linked(**kw):
     c.tick(30)
     return net, c
 
+# BASIC still ends at $A000 (im not patched): the loader installs nothing
+net = FakeNet(); c = C64(net); c.mem[0x38] = 0xa0
+c.call(0xc000)
+check('im not patched: the driver is not installed', c.mem[0x318] | c.mem[0x319] << 8 != sym['nmi'] and c.mem[0x9c00] == 0)
+
 # install
 net, c = booted()
 check('NMI vector points at the driver', c.mem[0x318] | c.mem[0x319] << 8 == sym['nmi'])
@@ -246,7 +306,7 @@ check('carrier on after $FF $01', c.mem[CARRIER] == 0x10)
 
 net, c = linked()
 net.remote = [0xff]
-c.tick(5)
+c.tick(10)
 net.remote = [0x01]
 c.tick(10)
 check('escape split across reads', c.mem[CARRIER] == 0x10)
@@ -261,7 +321,50 @@ for _ in range(400):
     got += c.get_all()
     if len(got) >= len(data): break
 check('stream arrives whole, in order', got == bytes(data), (len(got), len(data)))
-check('reads never ask for more than fits', max(net.reads) <= 63, max(net.reads))
+check('reads never ask for more than fits', max(net.reads) <= 255, max(net.reads))
+
+# while data flows, get reads at once when the ring is empty (an upload
+# goes as fast as the UCI answers, not 60 reads a second)
+net, c = linked()
+net.remote = [0x41] * 40
+c.tick(10)
+c.get_all()                               # a stream started (40 at once)
+data = [i & 255 for i in range(5000) if i & 255 != 255]
+net.remote = list(data)
+got = b""
+for _ in range(2000):
+    got += c.get_all()                    # no ticks at all
+    if len(got) >= len(data): break
+check('data flowing: get reads on its own, no ticks', got == bytes(data), (len(got), len(data)))
+c.tick(40)                                # the line goes quiet (half a second)
+reads = len(net.reads)
+for _ in range(20): c.get_all()
+check('...quiet: back to the tick', len(net.reads) == reads, len(net.reads) - reads)
+net.remote = [0x42]
+c.tick(10)
+check('...and the next byte comes in on the tick', c.get_all() == b'B')
+
+# a key typed is no stream: get doesn't read on its own, so printing (Image
+# looks for a key after every character) isn't held up by READs
+net, c = linked()
+net.remote = [0x41]
+c.tick(10)
+check('a key comes in', c.get_all() == b'A')
+reads = len(net.reads)
+for _ in range(50): c.get_all()
+check('...no READs from get after it', len(net.reads) == reads, len(net.reads) - reads)
+
+# not while a disk channel is current
+net, c = linked()
+net.remote = [0x41] * 40
+c.tick(10)
+c.get_all()
+net.remote = [0x43]
+c.mem[0x99] = 8
+reads = len(net.reads)
+c.get_all()
+check('disk channel current: get reads nothing', len(net.reads) == reads)
+c.mem[0x99] = 0
 
 # sending
 net, c = linked()
@@ -272,10 +375,82 @@ check('bytes go out, $FF doubled', bytes(net.sent) == b"Hello\xff\xffthere", net
 
 net, c = linked()
 net.sent = []
-c.put(bytes(range(65)))
-check('a full queue is sent at once', len(net.sent) >= 24)
+data = bytes(i % 251 for i in range(700))
+c.put(data)
+check('255 queued: sent at once, in one write', len(net.sent) == 510, len(net.sent))
 c.tick(5)
-check('...and the rest on the next tick', bytes(net.sent) == bytes(range(65)), len(net.sent))
+check('...and the rest on the next tick', bytes(net.sent) == data, len(net.sent))
+check('...no bad status', c.mem[sym['nbad']] == 0, c.mem[sym['nbad']])
+
+# Image shows a menu: CHKIN on the file, and the KERNAL keeps the file's
+# data waiting in the UCI between CHRINs. Nothing of it is taken; the
+# output for the caller waits (buffer, then the REU) and goes out after.
+net, c = linked()
+net.sent = []
+c.chkin_disk(); c.clrchn()
+net.foreign = True; net.fchunks = 5
+menu = bytes(i % 247 for i in range(3000))
+c.put(menu)
+c.tick(10)
+check('menu: the KERNAL\'s file data left alone', net.foreign and net.fchunks == 5)
+check('...nothing sent meanwhile', net.sent == [], len(net.sent))
+check('...the output parked in the REU', c.mem[sym['qcount']] == 11, c.mem[sym['qcount']])
+net.foreign = False                       # the file is done
+c.tick(20)
+check('...then all of it goes out, in order', bytes(net.sent) == menu, len(net.sent))
+check('...no bad status', c.mem[sym['nbad']] == 0, c.mem[sym['nbad']])
+
+# the same without an REU: the first 255 bytes wait, the rest is dropped;
+# nothing is written past the buffer
+net = FakeNet(); net.reu = False
+net, c = booted(net); c.relay(); c.tick(30)
+net.sent = []
+c.chkin_disk(); c.clrchn()
+c.mem[0x9eff] = 0xa5
+net.foreign = True
+c.put(menu)
+check('no REU: the buffer stops at 255', c.mem[sym['txlen']] == 255, c.mem[sym['txlen']])
+check('...nothing written past it', c.mem[0x9eff] == 0xa5)
+net.foreign = False
+c.tick(10)
+check('...the first 255 go out', bytes(net.sent) == menu[:255], len(net.sent))
+
+# a reply nobody reads (no disk CHKIN for half a second): ended by the NMI
+net, c = linked()
+net.sent = []
+c.chkin_disk(); c.clrchn()
+net.foreign = True; net.fchunks = 2
+c.put(b"later")
+c.tick(25)
+check('fresh KERNAL data: kept', net.foreign)
+c.tick(20)
+check('...left over after 30 ticks: ended', not net.foreign)
+check('...and the output goes out', bytes(net.sent) == b"later", net.sent)
+
+# the KERNAL building a command ($029E bit 7, a disk write): hands off
+net, c = linked()
+net.sent = []
+c.mem[0x029e] = 0x80
+c.put(b"wait")
+reads = len(net.reads); cmds = len(net.cmd)
+c.tick(10)
+check('KERNAL building a command: nothing of ours', net.sent == [] and len(net.reads) == reads and len(net.cmd) == cmds)
+c.mem[0x029e] = 0
+c.tick(5)
+check('...then it goes out', bytes(net.sent) == b"wait")
+
+# the REU registers are kept across the driver's own transfers (the Zmodem
+# module may be setting them up when the NMI comes)
+net, c = linked()
+net.sent = []
+c.chkin_disk(); c.clrchn()
+net.foreign = True
+c.put(bytes(600))
+regs = [0x12, 0x34, 0x56, 0x78, 0x09, 0x9a, 0x02, 0x00, 0x00]
+for i, v in enumerate(regs): c.mem[0xdf02 + i] = v
+net.foreign = False
+c.tick(10)
+check('REU registers kept across the queue', [c.mem[0xdf02 + i] for i in range(9)] == regs and len(net.sent) == 600)
 
 net, c = linked()
 net.sent = []
@@ -287,10 +462,35 @@ c.call(0x080f, 3)
 c.tick(3)
 check('baud rate changes send nothing', net.sent == [0xff, 0x00])
 
+# a reply nobody took, in chunks, while the main program sends (Zmodem):
+# the main program leaves it; the NMI ends it, then the data goes out
+net, c = linked()
+net.sent = []
+c.chkin_disk(); c.clrchn()               # (the KERNAL's disk use: our
+net.foreign = True; net.fchunks = 5       # own command is finished first)
+c.put(bytes(range(40)))
+check('foreign reply: not taken by the main program', net.foreign and net.fchunks == 5)
+c.tick(60)                                # (a few ticks per chunk)
+check('...ended by the NMI', not net.foreign)
+check('...and the data still goes out', bytes(net.sent) == bytes(range(40)), len(net.sent))
+check('...no bad status', c.mem[sym['nbad']] == 0, c.mem[sym['nbad']])
+
+# turbo (Zmodem switches it on): the CPU polls many times per raster line,
+# and the Ultimate takes its time; the driver still waits it out instead of
+# aborting its write
+net, c = linked()
+net.sent = []
+c.rstep = 40                              # 40 polls per line
+net.slow = 100000                         # a slow Ultimate: ~2500 lines (~0.16 s)
+c.put(bytes(range(30)))
+c.tick(5)
+check('turbo, slow Ultimate: the write still goes out', bytes(net.sent) == bytes(range(30)), len(net.sent))
+check('...no bad status', c.mem[sym['nbad']] == 0, c.mem[sym['nbad']])
+
 # relay goes away
 net, c = linked()
 net.closed = True
-c.tick(5)
+c.tick(10)
 net.closed = False
 c.tick(10)
 check('one bad status keeps the link', net.closes == [] and c.state() == 3 and c.mem[sym['nbad']] >= 1 and c.mem[sym['errs']] == 0,
@@ -357,6 +557,7 @@ check('...sent after enable', bytes(net.sent) == b"abc")
 
 # a reply of somebody else (HyperSpeed's open CHKIN) is ended first
 net, c = linked()
+c.call(0x0806); c.call(0x0803)            # (our own read finished first)
 net.foreign = True
 c.tick(10)
 check('foreign reply acknowledged, then our read', not net.foreign and len(net.reads) > 0)
