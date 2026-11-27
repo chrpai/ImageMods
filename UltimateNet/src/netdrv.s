@@ -870,7 +870,14 @@ init:
 txroom:
 	jsr settle
 	jsr flush
-	lda txlen
+	lda DFLTI		; a disk file is current: the KERNAL's next read
+	cmp #4			; must not meet our WRITE (SoftIEC would end
+	bcs :+			; the file early), so wait for it here
+	lda DFLTO
+	cmp #4
+	bcc :++
+:	jsr settle
+:	lda txlen
 	beq @rts
 	bit reu
 	bpl @rts		; no REU: the caller drops the byte

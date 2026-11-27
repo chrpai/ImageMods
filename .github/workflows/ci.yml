@@ -28,7 +28,7 @@ jobs:
       - name: Driver tests
         run: python3 test/test_netdrv.py
       - name: Patch scripts compile
-        run: python3 -m py_compile tools/patch_image.py tools/patch_ml.py
+        run: python3 -m py_compile tools/patch_image.py
       - uses: actions/upload-artifact@v4
         with:
           name: ml.rs232.net
@@ -66,6 +66,76 @@ jobs:
           sudo apt-get install -y vice
       - name: Test
         run: python3 test/test_patch_rtc.py
+
+  nobells:
+    name: NoBells patch
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: NoBells } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y vice
+      - name: Test
+        run: python3 test/test_patch_nobells.py
+
+  streamlinedlogin:
+    name: StreamlinedLogin patch
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: StreamlinedLogin } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y vice
+      - name: Test
+        run: python3 test/test_patch_login.py
+
+  modemfixes:
+    name: ModemFixes patch
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: ModemFixes } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y vice
+      - name: Test
+        run: python3 test/test_patch_modem.py
+
+  autoboot:
+    name: AutoBoot patch
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: AutoBoot } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cc65
+      - name: Build
+        run: sh src/build.sh
+      - name: Test
+        run: python3 test/test_autoboot.py
+
+  ansiscreens:
+    name: AnsiScreens patch
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: AnsiScreens } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cc65 vice
+          pip install py65
+      - name: Build
+        run: sh src/build.sh
+      - name: Test
+        run: python3 test/test_ansi.py
 
   zmodem:
     name: Zmodem module

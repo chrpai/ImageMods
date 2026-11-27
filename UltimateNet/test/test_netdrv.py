@@ -399,6 +399,19 @@ c.tick(5)
 check('...and the rest on the next tick', bytes(net.sent) == data, len(net.sent))
 check('...no bad status', c.mem[sym['nbad']] == 0, c.mem[sym['nbad']])
 
+# a write started while a disk file is being read (Image showing a screen)
+# is finished before put returns: the KERNAL's next read must not meet it
+net, c = linked()
+net.slow = 5
+c.put(bytes(300))
+check('no disk channel: a full buffer goes out in a write that runs on', c.mem[sym['pend']] == 4)
+net, c = linked()
+net.slow = 5
+c.mem[0x99] = 8
+c.put(bytes(300))
+check('disk file current: that write is finished before put returns', c.mem[sym['pend']] == 0 and len(net.sent) >= 255)
+c.mem[0x99] = 0
+
 # Image shows a menu: CHKIN on the file, and the KERNAL keeps the file's
 # data waiting in the UCI between CHRINs. Nothing of it is taken; the
 # output for the caller waits (buffer, then the REU) and goes out after.

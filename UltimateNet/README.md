@@ -14,8 +14,7 @@ It adds a third RS232 interface type to Image, **2 = Ultimate Net**, which is on
 | `src/loader.s` | `ml.rs232.net`: loads at $C000 at boot, copies the driver into place and starts it |
 | `src/build.sh` | Builds `build/ml.rs232.net.prg` |
 | `test/test_netdrv.py` | Runs the driver in a 6502 emulator (py65) against a fake UCI |
-| `tools/patch_image.py` | Adds the new option (and the login and bell changes below) to your Image BASIC modules |
-| `tools/patch_ml.py` | Optional: silences the bells Image's prompts ring (`\b` codes) in `ml 3.0` |
+| `tools/patch_image.py` | Adds the Ultimate Net option to your Image BASIC modules |
 | `tools/Get-UltimateNetState.ps1` | Reads the driver's state from a running C64 Ultimate over its REST API, for debugging |
 
 ## How it fits Image
@@ -33,7 +32,7 @@ Image's RS232 drivers live at $0800 with a jump table (init, enable, disable, ge
 ## Install
 
 1. Build (or take `ml.rs232.net.prg` from a CI run) and copy it to your Image program drive as `ml.rs232.net`.
-2. Patch your BASIC modules. Copy `im`, `sub.modem`, `i/IM.modem`, `i.t`, `i/lo.login`, `i/lo.new` and `i.lo` off the BBS (on the Ultimate's file system, `i/` names are stored as `I{2F}...`), then:
+2. Patch your BASIC modules. Copy `im`, `sub.modem` and `i/IM.modem` off the BBS (on the Ultimate's file system, `i/` names are stored as `I{2F}...`), then:
 
    ```
    python3 tools/patch_image.py from-bbs/ patched/
@@ -41,7 +40,7 @@ Image's RS232 drivers live at $0800 with a jump table (init, enable, disable, ge
 
    The script needs `petcat` (from VICE). It checks each line it changes against the stock Image 3.0 text and refuses to touch a module where a line was changed by another mod, telling you which line to merge by hand. Modules it doesn't find are skipped. Copy the patched modules back. **`im` must be patched before you install this driver:** the driver needs the room line 3002 makes, and its loader installs nothing without it.
 
-   Optionally, `python3 tools/patch_ml.py "ml 3.0" "ml 3.0.patched"` silences the bells that Image's prompts ring for callers.
+   Related mods: [`../ModemFixes`](../ModemFixes) fixes Image's hang-up (worth having with this driver, which hangs up by DTR), [`../StreamlinedLogin`](../StreamlinedLogin) shortens the login, and [`../NoBells`](../NoBells) silences the bells.
 3. In Image's modem config (`i/IM.modem`):
    - **Flag 11:** choose `2: Ultimate Net` (only listed when the Ultimate answers).
    - **Init string:** shown as "Relay (host:port)"; enter your relay, e.g. `192.168.1.20:6400`.
@@ -61,14 +60,7 @@ Image's RS232 drivers live at $0800 with a jump table (init, enable, disable, ge
 | `i/IM.modem` | 4074, 4196-4197, 4450-4454 | Flag 11 shows and offers Ultimate Net |
 | `i/IM.modem` | 4220-4222 | The init string is labeled "Relay (host:port)" for type 2 |
 | `sub.modem` | 60035, 60041-60044 | For type 2, the init string goes into the driver as the relay address instead of to the modem |
-| `i.t` | 3604-3607 | Image Term waits up to 10 seconds for a dial, and only takes `1` (CONNECT) as a connection |
-| `sub.modem` | 60075 | Hang-up does what Modem Config shows: DTR for anything but `E` in flag 2 (stock used DTR only for `D`, so a blank flag sent `+++` and `ATH` to the caller) |
-| `sub.modem` | 60180 | Stock bug, any interface: `ATA` is sent only while there's no carrier yet, so callers no longer see "ata" as text |
-| `sub.modem` | 60305 | No bare `AT` when the baud rate is set without carrier (nothing to wake on Ultimate Net) |
-| `im` | 3150, 4064 | No bell in the connect banner or the new mail notice |
-| `i/lo.login` | 4052, 4105, 4111-4118, 4150, 4170-4174, 4194 | Streamlined login: no "Press RETURN" step or "Login:" prompt; the options (`!`, `*`, `M`, `X`, and `I` at the console) are listed once and typed at the handle prompt; three failed logins log the caller off; a login that matches no account skips the security check (its long pause and bell) |
-| `i/lo.new` | 4062 | No bell at "Press RETURN To Continue" |
-| `i.lo` | 3107 | Console login (F7) goes straight to the login; `I` there is instant login |
+| `sub.modem` | 60305 | No bare `AT` when the baud rate is set without carrier, for type 2 only (there's nothing to wake on Ultimate Net, and the relay could be answering a caller) |
 
 ## Punter
 
