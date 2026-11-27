@@ -13,7 +13,7 @@ Tested on a C64 Ultimate running Image BBS 3.0, with the emulated SwiftLink at 3
 
 | File | What it is |
 |---|---|
-| `src/build.sh` | Builds `src/zmodem.prg`, **the release module** (upload and download, fills $C000-$CAFE), `src/zmodem-net.prg`, the same for Ultimate Net (see below), and `src/zmodem-log.prg`, an upload-only test build. After every call, the test build writes a log to `ZMLOG` (SEQ, device 8, drive 0). The GitHub Action builds and tests both on every push. Every push to `main` that passes also publishes them as a new GitHub release, along with `zmodem.d81` and `zmodem.zip`. |
+| `src/build.sh` | Builds `src/zmodem-sw.prg`, **the release module** (upload and download, fills $C000-$CAFE), `src/zmodem-net.prg`, the same for Ultimate Net (see below), `src/zmodem.prg`, the loader stub that picks one of those two (see below), and `src/zmodem-log.prg`, an upload-only test build. After every call, the test build writes a log to `ZMLOG` (SEQ, device 8, drive 0). The GitHub Action builds and tests all of them on every push. Every push to `main` that passes also publishes the mods as zips in a new GitHub release (see the root README). |
 | `s.m.protos.seq` | The stock Image 3.0 `s.m.protos` with the Zmodem line added (raw SEQ data). Also included in each release. |
 | `s.protos.seq` | The protocol help text callers can read online: Image's stock text plus a Zmodem paragraph (raw SEQ data). |
 | `src/` | ca65 source (`zmodem.s`), linker configs (`zmf.cfg` for the full build, `zm.cfg` for the test build), and `build.sh`. Needs cc65. |
@@ -23,7 +23,7 @@ Tested on a C64 Ultimate running Image BBS 3.0, with the emulated SwiftLink at 3
 
 ## Install
 
-1. Download `zmodem.d81` from the latest GitHub release. It holds `++ ZMODEM`, `S.M.PROTOS` and `S.PROTOS` under their exact C64 names, so you can copy them straight to the BBS drives. GitHub turns spaces in release asset names into dots, which is why the module isn't offered as a lone `++ zmodem` file. The release also has `zmodem.zip` with `++ zmodem.prg`, `++ zmodem-log.prg`, `s.m.protos.seq` and `s.protos.seq` under their full names, and `zmodem.prg` on its own. If you use the lone PRG, rename it to `++ zmodem`. Copy `++ zmodem` to the drive the BBS loads `++ XMODEM` from (`dr=5`).
+1. Download `Zmodem.zip` from the latest GitHub release. `zmodem.d81` in it holds `++ ZMODEM` (the loader), `++ ZMODEM.SW`, `++ ZMODEM.NET`, `S.M.PROTOS` and `S.PROTOS` under their exact C64 names, so you can copy them straight to the BBS drives. The zip also has the same files for a PC, as `++ zmodem.prg`, `++ zmodem.sw.prg`, `++ zmodem.net.prg`, `s.m.protos.seq` and `s.protos.seq`; drop the `.prg` and `.seq` when you put them on the C64, or copy them in with a tool that lets you name the file type. Copy all three `++ ZMODEM` files to the drive the BBS loads `++ XMODEM` from (`dr=5`). The one you pick in `s.m.protos` is `++ zmodem`; the other two are loaded by it, the Ultimate Net one when the Ultimate Net driver is running and the SwiftLink one otherwise. That means a board can be switched from SwiftLink to Ultimate Net, or back, without changing anything here.
 2. Replace `s.m.protos` on the drive the BBS reads it from (`dr=1`, see `sub.protos` line 60035) with the one in this folder. It's the stock file with one line added at the end:
 
    ```
@@ -110,7 +110,7 @@ Tested on a C64 Ultimate running Image BBS 3.0, with the emulated SwiftLink at 3
 
 ## Ultimate Net build (C64 Ultimate network driver)
 
-`src/zmodem-net.prg` (`zmodem-net.d81` in a release, `ultimate-net/` in the zip) is a second build for Image boards that reach their callers through the C64 Ultimate's network and a relay ([UltimateNetImageBBS](https://github.com/chrpai/UltimateNetImageBBS)), not a SwiftLink. Install it as `++ zmodem` the same way.
+`src/zmodem-net.prg` (`++ ZMODEM.NET` on the disk image) is a second build for Image boards that reach their callers through the C64 Ultimate's network and a relay ([UltimateNetImageBBS](https://github.com/chrpai/UltimateNetImageBBS)), not a SwiftLink. The loader stub picks it when the Ultimate Net driver is installed, so there is nothing to choose by hand.
 
 **Downloads are sent from the REU.** With the C64 Ultimate's HyperSpeed Kernal, reading a file leaves the rest of it pending in the Ultimate's command interface, between one CHRIN and the next. The network driver needs that same interface to send. If the module read a block, sent it, then read the next one, the rest of the file would be lost and the receiver would see it end early. So before anything is sent, the module reads the whole file into the REU. This replaces the second read the full build uses to count the size. It then sends every block from the REU.
 
@@ -120,11 +120,17 @@ Tested on a C64 Ultimate running Image BBS 3.0, with the emulated SwiftLink at 3
 * **The file starts at 64 KB in the REU, and every block gets its REU address set.** The C64 Ultimate's REU address counter wraps at 512 KB during a transfer, even with a 16 MB REU. A block that crossed a 512 KB boundary would land at the start of the REU instead.
 * **REU too small:** the module writes a marker at the start of the REU, and checks it after reading the file in. If the file wrapped over it, nothing is sent and the download fails cleanly.
 * **An REU is required.** Without one, downloads are cancelled before anything is sent. Reading the file while sending doesn't work with the HyperSpeed Kernal, and the streaming needs the whole file at hand to go back for a resend.
-* **Telnet mode off:** the relay already handles telnet, so use `ZMODEM20` in `s.m.protos`. The release includes `s.m.protos-net.seq` with that line.
+* **Telnet mode:** the relay already handles telnet, so this build ignores the telnet option digit. The same `s.m.protos` works with both builds.
 * **No SwiftLink code.** The SwiftLink build's streaming uploads hold the sender off with RTS through the SwiftLink driver. That doesn't apply to the network driver, so the code is left out, which also makes room for the REU code.
 * **Uploads stream.** The module asks for an 8 KB window with full-duplex (the SwiftLink build asks for 16 KB). SyncTERM waits only 10 seconds for each acknowledgement, and older network drivers took data in at only about 1.5 KB a second, so a 16 KB window timed out. SyncTERM sends 1 KB subpackets even when asked for 512, and the buffer holds 512, so the first half of each one goes to disk before its CRC arrives. While the disk is busy the network driver reads nothing, so the rest waits in TCP and nothing is lost. Before this, the module kept the first half and asked for the second again (ZRPOS) on every subpacket, which held uploads to about 340 cps until SyncTERM gave up. A bad CRC after an early write still ends the upload, as with the SwiftLink; over TCP that shouldn't happen.
 
-The SwiftLink build (`zmodem.prg`) is unchanged.
+The SwiftLink build (`zmodem-sw.prg`) is unchanged.
+
+## The loader stub (`++ zmodem`)
+
+The two builds can't both fit in the 2.8 KB at $C000 (each leaves about 1 to 5 bytes free), so `++ zmodem` is a small stub (`src/zstub.s`, 247 bytes). On its first call after Image loads it, the stub looks at $0812, where the Ultimate Net driver has "UN", and loads `++ ZMODEM.NET` if it finds that and `++ ZMODEM.SW` if not. It loads the file over itself at $C000 and jumps there with the same X and Y, so the call that triggered the load goes on in the real module. Image doesn't load a ++ module again until a different one was used, and loads the stub afresh after a reboot, so the choice is made again every time the BBS starts.
+
+The load is done the way `ml 3.0` does it for Image's own modules (SETMSG 0, SETLFS 1 with the device at $07F7 and SA 0, SETNAM, the RS232 driver disabled around the LOAD). The drive prefix comes from `dr$`, which line 28 of `im` has just set, found in BASIC's variable table. The part that runs during the LOAD sits in $0200-$0233, BASIC's input buffer, with the file name at $0238. If the file isn't there, the stub returns to Image without doing anything, so the transfer fails and the stub is tried again at the next call.
 
 ## Limits
 
@@ -145,11 +151,12 @@ The upload-only test build writes `ZMLOG` after every call. Decode it with `pyth
 ```
 apt install cc65 lrzsz && pip install py65
 sh src/build.sh
-cd test && TELNET=1 SWL=1 ZPRG=../src/zmodem.prg python3 tests.py 't_download_single(60000)' 't_download_batch()' 't_upload_single(30720)' 't_upload_batch()'
+cd test && TELNET=1 SWL=1 ZPRG=../src/zmodem-sw.prg python3 tests.py 't_download_single(60000)' 't_download_batch()' 't_upload_single(30720)' 't_upload_batch()'
 ```
 
 * `SWL=1` emulates the SwiftLink driver, and `TELNET=1` emulates the telnet $FF doubling.
 * For the Ultimate Net build use `ZPRG=../src/zmodem-net.prg` and `REU=<size in KB>`, for example `REU=16384`, to emulate an REU. Leave `REU` out to test without one. `t_download_reu_too_small()` with `REU=128` checks that an REU smaller than the file is refused.
+* `python3 test/test_stub.py` tests the loader stub. It checks the file picked for each driver, the calls it makes (the same as `ml 3.0`'s), that X and Y come back unchanged and that nothing outside its own memory is written.
 * The harness also emulates the parts of Image the module depends on: the variable calls, the Kernal file table, BASIC's expression evaluation for the reopen name, and the input buffer being overwritten between calls.
 
 Results with the current builds:
