@@ -13,7 +13,7 @@ Tested on a C64 Ultimate running Image BBS 3.0, with the emulated SwiftLink at 3
 
 | File | What it is |
 |---|---|
-| `src/build.sh` | Builds `src/zmodem.prg`, **the release module** (upload and download, fills $C000-$CAFE), and `src/zmodem-log.prg`, an upload-only test build. After every call, the test build writes a log to `ZMLOG` (SEQ, device 8, drive 0). The GitHub Action builds and tests both on every push. Every push to `main` that passes also publishes them as a new GitHub release, along with `zmodem.d81` and `zmodem.zip`. |
+| `src/build.sh` | Builds `src/zmodem.prg`, **the release module** (upload and download, fills $C000-$CAFE), `src/zmodem-net.prg`, the same for Ultimate Net (see below), and `src/zmodem-log.prg`, an upload-only test build. After every call, the test build writes a log to `ZMLOG` (SEQ, device 8, drive 0). The GitHub Action builds and tests both on every push. Every push to `main` that passes also publishes them as a new GitHub release, along with `zmodem.d81` and `zmodem.zip`. |
 | `s.m.protos.seq` | The stock Image 3.0 `s.m.protos` with the Zmodem line added (raw SEQ data). Also included in each release. |
 | `s.protos.seq` | The protocol help text callers can read online: Image's stock text plus a Zmodem paragraph (raw SEQ data). |
 | `src/` | ca65 source (`zmodem.s`), linker configs (`zmf.cfg` for the full build, `zm.cfg` for the test build), and `build.sh`. Needs cc65. |
@@ -108,6 +108,24 @@ Tested on a C64 Ultimate running Image BBS 3.0, with the emulated SwiftLink at 3
 * After the last data, the module sends ZEOF and waits 4 seconds for the receiver's ZRINIT. If none comes, it ends the session quietly instead of hanging. This is a fallback for receivers that don't answer.
 * No "rz" text is sent before the start header. SyncTERM and other terminals start their download on the Zmodem header itself.
 
+## Ultimate Net build (C64 Ultimate network driver)
+
+`src/zmodem-net.prg` (`zmodem-net.d81` in a release, `ultimate-net/` in the zip) is a second build for Image boards that reach their callers through the C64 Ultimate's network and a relay ([UltimateNetImageBBS](https://github.com/chrpai/UltimateNetImageBBS)), not a SwiftLink. Install it as `++ zmodem` the same way.
+
+**Downloads are sent from the REU.** With the C64 Ultimate's HyperSpeed Kernal, reading a file leaves the rest of it pending in the Ultimate's command interface, between one CHRIN and the next. The network driver needs that same interface to send. If the module read a block, sent it, then read the next one, the rest of the file would be lost and the receiver would see it end early. So before anything is sent, the module reads the whole file into the REU. This replaces the second read the full build uses to count the size. It then sends every block from the REU.
+
+* **Turn the REU on** in the C64 Ultimate's menu, at least as big as the largest file callers download. A D64 needs 256 KB; 16 MB covers anything.
+* There's a short pause before the transfer starts while the file is read. A D64 takes about 3 seconds on the Ultimate's drive.
+* **Downloads stream.** Because the whole file is in the REU, the module sends one ZDATA header and then 512-byte subpackets back to back (ZCRCG, ZCRCE on the last), without waiting for an acknowledgement after each one. Between subpackets it checks for anything coming back. If the receiver asks for a resend (ZRPOS), the module goes back to that position in the REU and carries on. Waiting after every 512 bytes cost a full round trip through the relay and the Internet each time, which held downloads to about 2,000-2,600 cps.
+* **The file starts at 64 KB in the REU, and every block gets its REU address set.** The C64 Ultimate's REU address counter wraps at 512 KB during a transfer, even with a 16 MB REU. A block that crossed a 512 KB boundary would land at the start of the REU instead.
+* **REU too small:** the module writes a marker at the start of the REU, and checks it after reading the file in. If the file wrapped over it, nothing is sent and the download fails cleanly.
+* **An REU is required.** Without one, downloads are cancelled before anything is sent. Reading the file while sending doesn't work with the HyperSpeed Kernal, and the streaming needs the whole file at hand to go back for a resend.
+* **Telnet mode off:** the relay already handles telnet, so use `ZMODEM20` in `s.m.protos`. The release includes `s.m.protos-net.seq` with that line.
+* **No SwiftLink code.** The SwiftLink build's streaming uploads hold the sender off with RTS through the SwiftLink driver. That doesn't apply to the network driver, so the code is left out, which also makes room for the REU code.
+* **Uploads stream.** The module asks for an 8 KB window with full-duplex (the SwiftLink build asks for 16 KB). SyncTERM waits only 10 seconds for each acknowledgement, and older network drivers took data in at only about 1.5 KB a second, so a 16 KB window timed out. SyncTERM sends 1 KB subpackets even when asked for 512, and the buffer holds 512, so the first half of each one goes to disk before its CRC arrives. While the disk is busy the network driver reads nothing, so the rest waits in TCP and nothing is lost. Before this, the module kept the first half and asked for the second again (ZRPOS) on every subpacket, which held uploads to about 340 cps until SyncTERM gave up. A bad CRC after an early write still ends the upload, as with the SwiftLink; over TCP that shouldn't happen.
+
+The SwiftLink build (`zmodem.prg`) is unchanged.
+
 ## Limits
 
 * **CRC-16 only.** The module never offers CRC-32, so senders fall back to CRC-16. ZBIN32 headers and ZCHALL aren't supported.
@@ -131,6 +149,7 @@ cd test && TELNET=1 SWL=1 ZPRG=../src/zmodem.prg python3 tests.py 't_download_si
 ```
 
 * `SWL=1` emulates the SwiftLink driver, and `TELNET=1` emulates the telnet $FF doubling.
+* For the Ultimate Net build use `ZPRG=../src/zmodem-net.prg` and `REU=<size in KB>`, for example `REU=16384`, to emulate an REU. Leave `REU` out to test without one. `t_download_reu_too_small()` with `REU=128` checks that an REU smaller than the file is refused.
 * The harness also emulates the parts of Image the module depends on: the variable calls, the Kernal file table, BASIC's expression evaluation for the reopen name, and the input buffer being overwritten between calls.
 
 Results with the current builds:
@@ -140,6 +159,9 @@ Results with the current builds:
 | Download | Single files of 60 KB and 174 KB, size sent correctly | Pass |
 | Download | Batch of 4 files, including exact 512-byte and 1-byte files | Pass |
 | Download | 0.3% of incoming bytes corrupted | Recovers, pass |
+| Download (Ultimate Net) | 800 KB file (a full D81's worth), REU wrapping at 512 KB as on the C64 Ultimate | Pass |
+| Download (Ultimate Net) | 800 KB file streamed, 0.03% of outgoing bytes corrupted (271 resends) | Recovers, pass |
+| Download (Ultimate Net) | 60 KB file streamed, 0.1% of outgoing bytes corrupted | Recovers, pass |
 | Download | Receiver goes quiet after ZEOF (`diag/muterz.py`) | Ends after 4 s, file intact |
 | Upload | Single files of 30 KB and 30,720 bytes (exact 1K multiple) | Pass |
 | Upload | Batch of 3 files: `.txt`, `.Prg`, empty | Pass |

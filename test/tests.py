@@ -16,7 +16,7 @@ def t_download_single(size=3000, noise=0.0):
     bbs.disk_in = data(size); bbs.vars[0] = petscii('test.prg')
     r = bbs.call(0); bbs.proc.wait(10)
     got = open(os.path.join(d, 'test.prg'), 'rb').read()
-    print('download single noise=%s' % noise, r, 'OK' if got == bbs.disk_in else 'MISMATCH %d' % len(got), bbs.reopens)
+    print('download single noise=%s' % noise, r, 'OK' if got == bbs.disk_in else 'MISMATCH %d' % len(got), bbs.reopens, 'REU DMAs: %d' % bbs.dmas)
 
 def t_download_batch(sizes=(700, 1, 2049, 512)):
     d = fresh('dlb'); bbs = opt(BBS(['rz', '-vv', '-y'], d))
@@ -30,6 +30,13 @@ def t_download_batch(sizes=(700, 1, 2049, 512)):
     bbs.vars[0] = b''; bbs.call(2); bbs.proc.wait(10)
     ok = all(open(os.path.join(d, n), 'rb').read() == v for n, v in files.items())
     print('download batch', 'OK' if ok else 'MISMATCH', bbs.reopens)
+
+def t_download_reu_too_small():
+    # REU smaller than the file: refused before anything is sent
+    d = fresh('dlsmall'); bbs = opt(BBS(['rz', '-vv', '-y'], d))
+    bbs.disk_in = data(len(bbs.reu) + 1000); bbs.vars[0] = petscii('big.prg')
+    r = bbs.call(0); bbs.proc.kill()
+    print('download REU too small', r, 'OK' if r['rc'] == 0 and not bbs.sent.count(b'*'[0]) > 20 else 'MISMATCH (sent anyway)')
 
 def t_upload_single(size=5000, noise=0.0):
     d = fresh('ul1'); src = os.path.join(d, 'Upload.PRG'); open(src, 'wb').write(data(size))

@@ -52,6 +52,36 @@ class BBS:
         m[0xfd42] = 0xd2; m[0xfd43] = 0xff   # Kernal vector table: CHROUT
         if self.swl:
             m[0x0828] = 0x4c; m[0x082b] = 0x4c; m[0x081a] = 0x09
+        # REU (env REU = size in KB, e.g. 16384; unset or 0 = none). Its
+        # registers at $DF00-$DF0A; a write to $DF01 with bit 7 runs a DMA.
+        self.reukb = int(os.environ.get('REU', '0'))
+        self.reu = bytearray(self.reukb * 1024)
+        self.dmas = 0
+        if self.reukb:
+            m.subscribe_to_write([0xdf01], lambda a, v: self._dma(v))   # returns the value kept
+        else:
+            m.subscribe_to_read(list(range(0xdf00, 0xdf0b)), lambda a: 0xff)
+
+    def _dma(self, cmd):
+        m = self.mem
+        if not cmd & 0x80: return cmd
+        c64 = m[0xdf02] | m[0xdf03] << 8
+        ra = m[0xdf04] | m[0xdf05] << 8 | m[0xdf06] << 16
+        n = m[0xdf07] | m[0xdf08] << 8 or 0x10000
+        size = len(self.reu)
+        for i in range(n):
+            # the C64 Ultimate's REU address counter wraps at 512K
+            r = (ra & ~0x7ffff | (ra + i) & 0x7ffff) % size; c = (c64 + i) & 0xffff
+            if cmd & 3 == 0: self.reu[r] = m[c]
+            elif cmd & 3 == 1: m[c] = self.reu[r]
+            else: raise Exception('REU command %02x' % cmd)
+        self.dmas += 1
+        if not cmd & 0x20:                      # no autoload: addresses move on
+            c64 = (c64 + n) & 0xffff; ra = ra & ~0x7ffff | (ra + n) & 0x7ffff
+            m[0xdf02] = c64 & 0xff; m[0xdf03] = c64 >> 8
+            m[0xdf04] = ra & 0xff; m[0xdf05] = ra >> 8 & 0xff; m[0xdf06] = ra >> 16
+            m[0xdf07] = 1; m[0xdf08] = 0
+        return cmd & 0x7f                       # (what $DF01 holds after)
 
     def _reader(self):
         while True:
@@ -140,8 +170,8 @@ class BBS:
             self.inp = m.x; self.setc(0)
         elif pc == 0xffcc or (self.swl and pc == 0x082b):
             self.out = self.inp = None
-        elif pc == 0xffd2:
-            if self.out == 0x83:
+        elif pc == 0xffd2 or pc == 0x080c:
+            if pc == 0x080c or self.out == 0x83:   # $080C: the driver's put
                 b = m.a
                 if self.onoise and random.random() < self.onoise: b ^= 0x21
                 if self.telnet:
@@ -205,7 +235,7 @@ class BBS:
             except BrokenPipeError: pass
             self.sent = bytearray()
 
-    def call(self, x, y=0, limit=60):
+    def call(self, x, y=0, limit=int(os.environ.get("CALLLIMIT", "60"))):
         m = self.mpu
         # return to $fff0
         m.sp = 0xf0
@@ -214,10 +244,10 @@ class BBS:
         self.mem[0x7a] = 0x34; self.mem[0x7b] = 0x12
         for i in range(0x200, 0x259): self.mem[i] = random.randrange(256)   # BASIC input buffer
         t = time.time(); n = 0
-        traps = {0xad9e, 0xb6a3, 0x0803, 0x0809, 0x0828, 0x082b, 0xcd03, 0xffc9, 0xffc6, 0xffcc, 0xffd2, 0xffcf, 0xffb7, 0xbc4f, 0xffba, 0xffbd, 0xffc0, 0xffc3}
+        traps = {0xad9e, 0xb6a3, 0x0803, 0x0809, 0x080c, 0x0828, 0x082b, 0xcd03, 0xffc9, 0xffc6, 0xffcc, 0xffd2, 0xffcf, 0xffb7, 0xbc4f, 0xffba, 0xffbd, 0xffc0, 0xffc3}
         while m.pc != 0xfff0:
-            if m.pc in traps and (self.swl or m.pc >= 0x0900 or m.pc in (0x0803, 0x0809)):
-                if m.pc in (0xffcc, 0xcd03, 0x082b): self.flush()
+            if m.pc in traps and (self.swl or m.pc >= 0x0900 or m.pc in (0x0803, 0x0809, 0x080c)):
+                if m.pc in (0xffcc, 0xcd03, 0x082b, 0x0809): self.flush()
                 self.trap(); continue
             if m.pc < 0x0800 and m.pc not in (0,):
                 pass

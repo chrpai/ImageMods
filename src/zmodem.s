@@ -48,6 +48,15 @@ jiffy    = $03c5        ; Image IRQ ticks once per frame
 namebuf  = $ce77        ; ML scratch used by ++ XMODEM to return an$
 statln   = $0658        ; screen row 15: " Good: 00000  Bad: 00000  Bytes: 000000"
 timeln   = $0641        ; screen row 14, col 17: "00:00:00"
+.ifdef NET
+REUCMD   = $df01        ; REU (C64 Ultimate: enable it, big enough for
+REUC64   = $df02        ; the largest download)
+REUADR   = $df04
+REULEN   = $df07
+REUCTL   = $df0a
+REUSTASH = $90          ; execute now, C64 -> REU
+REUFETCH = $91          ; execute now, REU -> C64
+.endif
 CHKIN    = $ffc6
 CHKOUT   = $ffc9
 CHRIN    = $ffcf
@@ -263,6 +272,11 @@ dv3:    dex
 ; ---------------------------------------------------------------------------
 ; Modem I/O
 ; ---------------------------------------------------------------------------
+.ifdef NET
+putc:   jmp RSDRV+$0c           ; send A raw: the network driver's put, as
+                                ; Image's CHROUT to the modem calls it
+                                ; (keeps A, X, Y)
+.else
 putc:   pha                     ; send A raw
         stx tmp
         ldx #$83                ; logical file 131 = modem
@@ -270,6 +284,7 @@ putc:   pha                     ; send A raw
         pla
         pha
         jsr CHROUT
+.ifndef NET   ; (Ultimate Net: the driver and relay escape $FF themselves)
         pla
         pha
         cmp #$ff                ; telnet mode: send $FF as IAC IAC
@@ -279,14 +294,20 @@ putc:   pha                     ; send A raw
         bcc :+
         lda #$ff
         jsr CHROUT
-:       jsr CLRCHN
+:
+.endif
+        jsr CLRCHN
         ldx tmp
         pla
         rts
+.endif
 
 ; getc: C=0 A=byte; C=1 timeout after tmo seconds. Preserves X,Y.
 ; getc: like getraw, but in telnet mode (option bit 0) turns IAC IAC back
 ; into $FF and drops other telnet commands (IAC x, IAC WILL/WONT/DO/DONT y).
+.ifdef NET
+getc:
+.else
 getc:   jsr getraw
         bcs gtx
         cmp #$ff
@@ -306,6 +327,7 @@ getc:   jsr getraw
         jmp getc
 gtok:   clc
 gtx:    rts
+.endif
 
 getraw: stx tmp+2
         sty tmp+3
@@ -813,15 +835,25 @@ half:   pha
         bne hfdisc
         lda chk
         bne hfbad               ; second flush in one subpacket: error
+.ifdef NET
+        jsr bpdend              ; Ultimate Net: write the first 512 now. The
+        inc chk                 ; driver reads nothing while the disk is
+        jsr writebuf            ; busy, so the rest waits in TCP
+        jsr addpos
+        jmp hfok
+.else
         jsr quiet
         bcc hflush
+.endif
 hfdrop: inc disc                ; keep the first 512 (CRC still checks all
         bne hfkeep              ; of it), drop the rest, ZRPOS past the 512
 hfdisc: dec bp                  ; dropped bytes all land on $0600
         beq hfkeep              ; bp $0601 -> $0600: Z=1
+.ifndef NET
 hflush: jsr bpdend
         jsr rawwr
         jsr addpos
+.endif
 hfok:   jsr bpbuf
 hfkeep: pla
         clc
@@ -830,6 +862,7 @@ hfbad:  pla
         sec
         rts
 
+.ifndef NET   ; SwiftLink driver only (not in the Ultimate Net build)
 ; rawwr: write BUF..dend to disk with RTS held off and receive left on.
 rawwr:  inc chk                 ; chk=1 also makes wbody use Kernal CHROUT
 .ifdef LOGB
@@ -914,6 +947,8 @@ qfull:                          ; ring filled while waiting
         sec
         rts
 
+.endif
+
 ; ---------------------------------------------------------------------------
 ; Screen counters + clock (row 14/15 of Image transfer display)
 ; ---------------------------------------------------------------------------
@@ -996,6 +1031,11 @@ st4:    sta timeln,x
 fillbuf: jsr bpbuf
         lda eof
         bne fbx
+.ifdef NET
+        lda reu
+        bne fbreu
+fbdisk: jsr bpbuf
+.endif
         ldx #2
         jsr CHKIN
         ldy #0
@@ -1019,6 +1059,41 @@ bpdend: lda bp
         lda bp+1
         sta dend+1
         rts
+
+.ifdef NET
+; next block from the REU copy (scan made it): 512 bytes, or what is fsz
+fbreu:  sec                     ; left = size - rpos
+        lda fsz
+        sbc rpos
+        tax
+        lda fsz+1
+        sbc rpos+1
+        tay
+        lda fsz+2
+        sbc rpos+2
+        bne fr2
+        cpy #>BUFLEN
+        bcc fr1
+        bne fr2
+        txa
+        beq fr1                 ; exactly 512 left
+fr2:    ldx #<BUFLEN
+        ldy #>BUFLEN
+        bne fr3
+fr1:    inc eof                 ; this is the last (maybe empty)
+fr3:    stx dend                ; dend = BUF + length (BUF page aligned)
+        tya
+        clc
+        adc #>BUF
+        sta dend+1
+        cmp #>BUF
+        bne :+
+        txa
+        beq frx                 ; nothing left
+:       lda #REUFETCH
+        jmp rdma
+frx:    rts
+.endif
 
 bpbuf:  lda #<BUF
         sta bp
@@ -1090,9 +1165,15 @@ cmppos: ldx #2
 ; and we hold it off with RTS while writing.  Else: 512, no overlap.
 sendrinit:
         jsr clrarg
-        jsr swchk
+.ifndef NET   ; (Ultimate Net: always. TCP holds the sender back while we
+        jsr swchk               ; write to disk, as RTS does on a SwiftLink)
         bne :+
-        lda #>16384             ; buffer 16K: SyncTERM streams ZCRCG and
+.endif
+.ifdef NET
+        lda #>8192              ; buffer 8K: SyncTERM waits 10 s for each
+.else                           ; ZACK, and the network driver can be
+        lda #>16384             ; slow to take data in (old drivers)
+.endif                          ; buffer 16K: SyncTERM streams ZCRCG and
         sta hdr+2               ; ends every 16K with ZCRCW. With buffer 0
         lda #3                  ; it queued so much (TCP, Ultimate) that
         sta hdr+4               ; our ZRINIT after ZEOF came >10 s late.
@@ -1297,6 +1378,7 @@ rfd1:   lda #1
         sta rdm
         bcs rferr
         sta chk
+.ifndef NET   ; (Ultimate Net: TCP holds the sender while we write)
         ldx strm                ; streaming: the sender may not wait
         beq rfwb                ; (ZCRCG/Q/E), so write with RTS held off
         jsr quiet
@@ -1304,6 +1386,7 @@ rfd1:   lda #1
         jsr rawwr
         jmp rfwd
 rfwq:   inc disc                ; couldn't stop it: write anyway, then
+.endif
 rfwb:   jsr writebuf            ; ZRPOS in case bytes were lost
 rfwd:   lda #0                  ; this subpacket's CRC was good
         sta chk
@@ -1365,7 +1448,11 @@ tx_start:
 ts0:    lda #ZRQINIT            ; (no "rz\r": SyncTERM and other terminals
                                 ; start on the ZRQINIT header itself)
         jsr sendh0
-ts1:    lda #10
+.ifdef NET
+ts1:    lda #3                  ; resend after 3 s: SyncTERM sometimes
+.else                           ; misses the first one after the long
+ts1:    lda #10                 ; read into the REU
+.endif
         jsr gethdt
         bcs tserr
         cmp #ZRINIT
@@ -1377,6 +1464,116 @@ tserr:  dec retry
         bne ts0
         jmp abort
 
+.ifdef NET
+; scan: count the bytes of file 2, and keep a copy of it in the REU.
+; With the C64 Ultimate's HyperSpeed Kernal a file read leaves the rest of
+; the file pending in the Ultimate's command interface, and the network
+; (Ultimate Net) needs that interface to send: reading and sending in turns
+; would lose the file. So the whole file is read here, before anything is
+; sent, and the transfer then sends from the REU. Without an REU: size 0
+; (as f=4/6) and the file is read from disk while sending, which works with
+; the SwiftLink and real drives.
+scan:   lda #0
+        sta eof                 ; (a batch header call comes with it stale)
+        ldx #6
+:       sta fsz,x               ; fsz, reu and rpos
+        dex
+        bpl :-
+        lda #$55                ; REU there? (its registers keep what is
+        sta REUC64              ; written; nothing at $DF02 otherwise)
+        lda #$aa
+        sta REUC64+1
+        cmp REUC64+1
+        bne scbig
+        lda REUC64
+        cmp #$55
+        bne scbig
+        jsr reu0                ; marker (the first two bytes of this
+        ldx #<entry             ; module) at REU 0; if the file is bigger
+        ldy #>entry             ; than the REU, the REU wraps over it
+        lda #REUSTASH
+        jsr dma
+sc1:    jsr fbdisk              ; next block from disk
+        lda dend+1              ; length = dend - BUF (BUF page aligned)
+        sec
+        sbc #>BUF
+        tay
+        ldx dend
+        lda #REUSTASH
+        jsr rdma                ; (rpos counts the bytes)
+        lda eof
+        beq sc1
+        jsr reu0                ; marker still there?
+        ldx #<tmp
+        ldy #>tmp
+        lda #REUFETCH
+        jsr dma                 ; (REU address is 2 again: the file)
+        lda tmp
+        cmp entry
+        bne scbig
+        lda tmp+1
+        cmp entry+1
+        bne scbig
+        ldx #2                  ; fsz = size, rpos back to the start
+:       lda rpos,x
+        sta fsz,x
+        lda #0
+        sta rpos,x
+        dex
+        bpl :-
+        dec reu                 ; ($FF) send from the REU; fsz now
+        lda #0                  ; counts what is left (ZFILE has it)
+        sta eof
+scx:    rts
+scbig:  jmp abort               ; no REU, or the file is bigger than it
+
+; REU address 0, length 2 (the marker)
+reu0:   lda #0
+        sta REUADR
+        sta REUADR+1
+        sta REUADR+2
+        sta REUCTL              ; both addresses count up
+        sta REULEN+1
+        lda #2
+        sta REULEN
+        rts
+
+; REU transfer: A = command, X/Y = C64 address (length and REU address set)
+dma:    stx REUC64
+        sty REUC64+1
+        sta REUCMD
+        rts
+
+; A = command, X/Y = length: BUF <-> REU at 64K + rpos, rpos += length.
+; The C64 Ultimate's REU address counter wraps at 512K during a transfer,
+; so every block gets its REU address set here; the file's blocks are 512
+; bytes from 64K on, so none crosses a 512K boundary.
+rdma:   pha
+        stx REULEN
+        sty REULEN+1
+        lda rpos
+        sta REUADR
+        txa
+        clc
+        adc rpos
+        sta rpos
+        lda rpos+1
+        sta REUADR+1
+        tya
+        adc rpos+1
+        sta rpos+1
+        lda rpos+2
+        tax
+        inx
+        stx REUADR+2
+        adc #0
+        sta rpos+2
+        pla
+        ldx #<BUF
+        ldy #>BUF
+        bne dma                 ; (always)
+
+.else
 ; scan: count the bytes of file 2 (read the way fillbuf reads), then
 ; close it and open it again as dr$+an$ on the same device/SA.
 scan:   lda #0
@@ -1441,6 +1638,8 @@ sc1:    jsr CHRIN
 ; MID$(STR$(DR%(BN+6)),2)+":"+AN$  (tokenised)
 nexp:   .byte $ca,$28,$c4,$28,$44,$52,$25,$28,$42,$4e,$aa,$36,$29,$29
         .byte $2c,$32,$29,$aa,$22,$3a,$22,$aa,$41,$4e,$24,0
+
+.endif
 
 ; tx_offer: build ZFILE subpacket from an$ and get the receiver's answer
 tx_offer:
@@ -1580,6 +1779,84 @@ tx0:    lda txgo
         cmp #1
         beq tx1
         jmp txend               ; skipped / nothing
+.ifdef NET
+; The file streams from the REU: one ZDATA header, then ZCRCG subpackets
+; (ZCRCE on the last) with no waiting, so the round trip through the relay
+; and the Internet no longer comes between blocks. Between subpackets a
+; ZPAD or CAN coming in is read as a header: ZRPOS moves back to where the
+; receiver wants it (the REU has the whole file).
+tx1:    lda #0
+        sta txgo
+txn:    lda #1                  ; ZDATA header before the next subpacket
+        sta nh
+txl:    jsr fillbuf
+        lda dend
+        cmp #<BUF
+        bne tx3
+        lda dend+1
+        cmp #>BUF
+        beq txeof               ; nothing left
+tx3:    lsr nh
+        bcc tx4
+        lda #ZDATA
+        sta hdr
+        jsr setpos
+        jsr sendbin
+tx4:    lda #ZCRCG
+        ldx eof
+        beq :+
+        lda #ZCRCE              ; last one
+:       jsr senddata
+        jsr addpos
+        jsr incgood
+        lda #16                 ; 16 tries again after each subpacket
+        sta retry
+        lda shflag              ; C= key aborts
+        cmp #2
+        beq tx5b
+        jsr RSDRV+3             ; anything from the receiver?
+        sec
+        jsr RSDRV+9
+        bcs txq
+        cmp #ZPAD
+        beq :+
+        cmp #$18                ; CAN
+        bne txq                 ; (XON, CR, LF ...)
+:       lda #2
+        jsr gethdt
+        bcs txq
+        cmp #ZRPOS
+        beq txr
+        cmp #ZSKIP
+        beq txend
+txq:    lda eof
+        beq txl
+txeof:  lda #ZEOF                ; one ZEOF: SyncTERM sends no ZRINIT when
+        jsr sendpos             ; the ZFILE size was 0 ("incomplete"), so
+        lda #4                  ; a timeout here ends the session quietly
+        jsr gethdt
+        bcs te2
+        cmp #ZRINIT
+        beq txend
+        cmp #ZSKIP
+        beq txend
+        cmp #ZRPOS
+        bne te2
+; ZRPOS: go back (or on) to where the receiver is
+txr:    ldx #2
+:       lda hdr+1,x
+        sta pos,x
+        sta rpos,x
+        dex
+        bpl :-
+        lda #0
+        sta eof
+        jsr incbad
+        dec retry
+        beq tx5b
+        jmp txn
+tx5b:   jmp abort
+.else
 tx1:    lda #0
         sta txgo
 txl:    jsr fillbuf
@@ -1630,6 +1907,7 @@ txeof:  lda #ZEOF                ; one ZEOF: SyncTERM sends no ZRINIT when
         beq txend
         cmp #ZSKIP
         beq txend
+.endif
 te2:    jsr tf4
         jmp txe2
 txend:  lda single
@@ -1830,9 +2108,19 @@ rxgot:   .byte 0                ; ZFILE received by &,16,3
 txgo:    .byte 0                ; ZFILE accepted (1) / skipped (2)
 single:  .byte 0
 rdm:     .byte 0                ; recvdata mode: 0 plain, 1 file data
+.ifdef NET
+; kept from the batch header call (&,16,2) to the file call (&,16): BASIC
+; reuses the input buffer ($0200, our BSS) between them
+fsz:     .byte 0,0,0            ; file size; while sending from the REU,
+reu:     .byte 0                ; (after fsz) $FF: file is in the REU
+rpos:    .byte 0,0,0            ; (after reu) next REU offset of the file
+                                ; the bytes of it not sent yet
+.endif
 
         .segment "BSS"
+.ifndef NET
 fsz:     .res 3
+.endif
 saveflg: .res 1
 savesp:  .res 1
 tmo:     .res 1
@@ -1858,5 +2146,8 @@ strm:    .res 1
 rscsv:   .res 1
 stcnt:   .res 1
 hdr:     .res 7
+.ifdef NET
+nh:      .res 1                 ; ZDATA header before the next subpacket
+.endif
 dend:    .res 2
 tmp:     .res 16
