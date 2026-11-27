@@ -54,6 +54,19 @@ jobs:
       - name: Patch script compiles
         run: python3 -m py_compile Punter/tools/patch_punter.py
 
+  ultimatertc:
+    name: UltimateRTC patch
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: UltimateRTC } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y vice
+      - name: Test
+        run: python3 test/test_patch_rtc.py
+
   zmodem:
     name: Zmodem module
     runs-on: ubuntu-latest
