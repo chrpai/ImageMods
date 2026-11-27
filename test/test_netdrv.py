@@ -26,6 +26,7 @@ class FakeNet:
         self.read_busy = 2        # a READ stays busy this many status reads
         self.remote = []          # bytes the relay will send
         self.closed = False       # relay closed the connection
+        self.reset = False        # connection reset (the relay restarted)
         self.sent = []            # bytes written to the socket
         self.opens = []; self.closes = []; self.reads = []
         self.open_ok = True
@@ -73,6 +74,8 @@ class FakeNet:
                 self.reply([len(d) & 255, len(d) >> 8] + d, busy=self.read_busy)
             elif self.closed:
                 self.reply([0, 0], b"01,CONNECTION CLOSED BY HOST", busy=self.read_busy)
+            elif self.reset:
+                self.reply([255, 255], b"02,NO DATA: 104", busy=self.read_busy)
             else:
                 self.reply([255, 255], b"02,NO DATA: 11", busy=self.read_busy)
         elif op == 0x11:
@@ -302,6 +305,21 @@ net.closed = False
 c.tick(80)
 check('...and back on the relay', len(net.opens) == 2 and c.state() == 3)
 
+# relay restarted: the Ultimate says "02,NO DATA: 104" (connection reset)
+net, c = linked()
+net.reset = True
+c.tick(80)
+check('connection reset (relay restart): link dropped', net.closes == [5] and c.state() in (1, 2),
+      (net.closes, c.state()))
+net.reset = False
+c.tick(80)
+check('...and back on the relay', len(net.opens) == 2 and c.state() == 3)
+
+# "02,NO DATA" with no errno, or errno 11, is just no data
+net, c = linked()
+c.tick(200)
+check('no data (errno 11) keeps the link', net.closes == [] and c.state() == 3)
+
 # new relay address while linked
 net, c = linked()
 c.relay(b"other.lan", 6401)
@@ -370,6 +388,14 @@ check('CLRCHN: NMI back on', c.icr_mask & 1)
 c.mem[0xba] = 3
 c.call(sym['h_ckout'], 0, 3)
 check('CHKOUT screen: NMI on', c.icr_mask & 1)
+
+# CHKIN / CHKOUT keep Y, as the KERNAL's do (++ ZMODEM counts with Y
+# across CHKOUT 131 / CHROUT / CLRCHN)
+for dev, entry in ((2, 'h_ckout'), (2, 'h_chkin'), (8, 'h_ckout'), (8, 'h_chkin')):
+    c.mem[0xba] = dev
+    a, x, y, cy = c.call(sym[entry], 0, 131, 0x03)
+    check('%s device %d keeps Y' % (entry, dev), y == 0x03, hex(y))
+    c.call(sym['h_clrch'])
 
 # a disk channel replaced without CLRCHN doesn't leave the NMI masked
 c.mem[0xba] = 8

@@ -72,6 +72,16 @@ PATCHES = {
             # send ATA while there is no carrier yet ($07F1 bit 7 = carrier).
             60180: ('onntgoto999:print#131,"ata":return',
                     'onntgoto999:on-(peek(2033)>127)goto999:print#131,"ata":return'),
+            # the bare AT Image sends when it sets the baud rate without a
+            # carrier (wakes a real modem): nothing to wake on Ultimate Net,
+            # and the relay could be answering a caller just then
+            # stock: Modem Config shows "DTR" for anything but "E" in flag 2,
+            # but this used DTR only for "D", so a blank flag hung up with
+            # +++ and ATH. Now it does what the screen says.
+            60075: ('ifmid$(mt$,2,1)="D"then60295',
+                    'ifmid$(mt$,2,1)<>"E"then60295'),
+            60305: ('if(peek(2033)and128)=0thenprint#131,"at"',
+                    'if(peek(2033)and128)=0andmid$(mt$,11,1)<>"2"thenprint#131,"at"'),
         },
         'add': {
             # host up to ":" (29 characters at most), port after it (6400);
@@ -94,6 +104,54 @@ PATCHES = {
         'add': {
             3607: 'ifa=51thent=.',
         },
+    },
+    # login: no "Press RETURN to Login" step and no "Login:" prompt. The
+    # options are listed once and typed at the handle prompt instead (a
+    # handle is 4-20 characters, so one character is never one; digits
+    # still go through as ID numbers). A failed login asks again without
+    # listing the options again.
+    'i/lo.login': {
+        'replace': {
+            4105: ('&"{f6}{f6} {cyn}Press {yel}RETURN{cyn}/{yel}ENTER {cyn}To Login\\_39  Press {f5}{yel}!{cyn}{f5} To Logoff"',
+                   '&"{f6}{f6} {cyn}Press {f5}{yel}!{cyn}{f5} To Logoff"'),
+            4112: ('&"{f6}{f6} {yel}Login{wht}: \\g1":on-(tr%<1)goto4020:a$=an$',
+                   'goto4150'),
+            4114: ('x=-(a$="!")-2*(a$="{f7}")-3*(a$="X")-4*(a$="M"):ifa$="I"thenmm=11:goto3000',
+                   'x=-(a$="!")-2*(a$="{f7}"ora$="*")-3*(a$="X")-4*(a$="M"):ifa$="I"thenmm=11:goto3000'),
+            4116: ('c=.:onxgosub4030,4032,4034,4040:on-(tr%<1)goto4020:mm=14:oncgoto4102,3000',
+                   'c=.:onxgosub4030,4032,4034,4040:on-(tr%<1)goto4020:mm=14:oncgoto4150,3000'),
+            4118: ('ifx=.then:&"Continue Login{f6}{f6}"',
+                   'ifx=.then4151'),
+            4150: ('&"{f6}{cyn}Enter Your {wht}Handle {cyn}Or {wht}Login {cyn}ID#{f6}{f6}\\b1: {wht}\\i1":on-(tr%<1)goto4020:dd$=an$',
+                   '&"{f6}{cyn}Enter Your {wht}Handle {cyn}Or {wht}Login {cyn}ID#{f6}{f6}\\b1: {wht}\\i1":on-(tr%<1)goto4020:dd$=an$:a$=an$:on-(len(a$)=1)goto4114'),
+            4052: ('&"{f6}{f6} Sorry, no new users are being accepted at this time.{f6}{f6}":goto4102',
+                   '&"{f6}{f6} Sorry, no new users are being accepted at this time.{f6}{f6}":goto4150'),
+            4170: ('ac%=16:k=k+1:on-(k>4)goto4020:lp=1:&"{f6}{f6}Enter {f5}NEW{f5} if you have no Login"',
+                   'ac%=16:id=.:x%=.:i%=.:k%=.:k=k+1:on-(k>2)goto4174:lp=1:&"{f6}{f6}Enter {f5}NEW{f5} if you have no Login"'),
+            # a login that isn't valid for any account (bad handle or ID):
+            # no security check. It writes a log, mails the account owner and
+            # updates stats, which is the long pause and the bell, and there
+            # is no account to tell. A wrong password still runs it.
+            4194: ('&"{f6}{f6}Login is not valid.":a$="telecheck":gosub4004:goto4170',
+                   '&"{f6}{f6}Login is not valid.":on-(id=.)goto4170:a$="telecheck":gosub4004:goto4170'),
+            4172: ('lp=1:&" ID, or {f5}HELP{f5} if you are having trouble logging on.{f6}":goto4102',
+                   'lp=1:&" ID, or {f5}HELP{f5} if you are having trouble logging on.{f6}":goto4150'),
+        },
+        'add': {
+            # at the console: list I (instant login) with the other options
+            # (falls in from 4110, on purpose)
+            4111: 'ifzzthen:&"{f6} Press {f5}{yel}I{cyn}{f5} For Instant Login"',
+            # three failed logins and the caller is logged off (was five)
+            4174: '&"{f6}{f6}Too many failed login attempts.{f6}":goto4020',
+        },
+    },
+    # console login (F7): no "RETURN for normal or I for instant" question;
+    # straight to the login, where I is one of the options
+    'i.lo': {
+        'replace': {
+            3107: ('&,22,5', 'goto3116'),
+        },
+        'add': {},
     },
 }
 

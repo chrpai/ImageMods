@@ -128,45 +128,6 @@ old_getin = v_getin-1
 old_load  = v_load-1
 old_save  = v_save-1
 
-init:
-	ldx #0
-	lda #$03
-	sta $15
-@hk:	lda hooks,x
-	beq @done
-	sta $14
-	lda #$4c		; JMP
-	sta hooks,x
-	inx
-	ldy #0
-@sw:	lda hooks,x
-	pha
-	lda ($14),y
-	sta hooks,x
-	pla
-	sta ($14),y
-	iny
-	inx
-	cpy #2
-	bcc @sw
-	bcs @hk
-@done:	lda #0			; clear our variables
-	ldx #vars_end-vars-1
-:	sta vars,x
-	dex
-	bpl :-
-	sta HEAD
-	sta TAIL
-	sta CARRIER		; no carrier ($00)
-	lda #$7f
-	sta ICR2		; no CIA2 NMIs but ours
-	lda #<LATCH
-	sta TA2LO
-	lda #>LATCH
-	sta TA2HI
-	lda #$11		; start, continuous, load the latch
-	sta CRA2
-	; fall through
 
 ;======================================================================
 ; enable / disable: Image calls these around disk access and more
@@ -242,12 +203,15 @@ h_clrch: jsr disable
 ; CHKIN / CHKOUT: device 2 is ours. While a disk channel is the current
 ; input or output our NMI stays masked, so nothing of ours runs between its
 ; CHRINs; switching to any other device (or CLRCHN) unmasks it.
-h_chkin: ldy #DFLTI
-	.byte $2c		; (skips the next instruction)
-h_ckout: ldy #DFLTO
-	stx save_x
+h_chkin: sty hook_y		; the KERNAL keeps Y; callers count with it
+	ldy #DFLTI
+	bne :+
+h_ckout: sty hook_y
+	ldy #DFLTO
+:	stx save_x
 	jsr FINDFN
 	beq :+
+	ldy hook_y
 	jmp NOTOPEN
 :	jsr SETFN
 	ldx save_x
@@ -255,14 +219,16 @@ h_ckout: ldy #DFLTO
 	cmp #2
 	bne @other
 	sta $0000,y		; current input or output device = 2
+	ldy hook_y
 	clc
 	jmp enable
 @other:	jsr disable
 	cpy #DFLTI
 	bne :+
 	jsr old_chkin
-	jmp enable
+	jmp @done
 :	jsr old_ckout
+@done:	ldy hook_y
 	jmp enable
 
 ; GETIN from device 2 reads the ring (A=0 if empty)
@@ -519,6 +485,19 @@ collect:
 	bne @bad
 	lda stat+1
 	cmp #'2'
+	bne @bad
+	; "02,NO DATA: 11" (EAGAIN) is just no data. Another errno, such as
+	; 104 (connection reset, when the relay restarts), means the socket is
+	; dead; without this the driver would sit on it for good.
+	lda tail+1
+	cmp #'0'
+	bcc @ok			; not a number: no errno given
+	cmp #'9'+1
+	bcs @ok
+	cmp #'1'
+	bne @bad
+	lda tail
+	cmp #'1'
 	beq @ok
 @bad:	jmp bad_stat
 @ok:	lda #0
@@ -597,6 +576,9 @@ uci_finish:
 @st:	bit UCTL
 	bvc @ack
 	lda USTAT
+	ldy tail+1		; the last two characters, for the errno
+	sty tail
+	sta tail+1
 	cpx #2
 	bcs :+
 	sta stat,x		; the first two characters
@@ -634,6 +616,8 @@ stat:	.res 2		; status: the first two characters
 bad:	.res 2		; the last bad status (for a memory dump)
 nbad:	.res 1		; bad statuses so far
 errs:	.res 1		; bad statuses in a row
+tail:	.res 2		; status: the last two characters
+hook_y:	.res 1		; Y across CHKIN / CHKOUT
 vars_end:
 
 .segment "BUF"
@@ -773,3 +757,51 @@ idle_rts:
 
 .segment "RING"
 ring:	.res 32
+
+;======================================================================
+; init runs once, at boot: the loader copies it to $CA00 (Image's protocol
+; area, free until a protocol module loads) and jumps here, so it takes no
+; room in the driver. Image never calls $0800 itself.
+
+.segment "INIT"
+
+init:
+	ldx #0
+	lda #$03
+	sta $15
+@hk:	lda hooks,x
+	beq @done
+	sta $14
+	lda #$4c		; JMP
+	sta hooks,x
+	inx
+	ldy #0
+@sw:	lda hooks,x
+	pha
+	lda ($14),y
+	sta hooks,x
+	pla
+	sta ($14),y
+	iny
+	inx
+	cpy #2
+	bcc @sw
+	bcs @hk
+@done:	lda #0			; clear our variables
+	ldx #vars_end-vars-1
+:	sta vars,x
+	dex
+	bpl :-
+	sta HEAD
+	sta TAIL
+	sta CARRIER		; no carrier ($00)
+	lda #$7f
+	sta ICR2		; no CIA2 NMIs but ours
+	lda #<LATCH
+	sta TA2LO
+	lda #>LATCH
+	sta TA2HI
+	lda #$11		; start, continuous, load the latch
+	sta CRA2
+	jmp enable
+
