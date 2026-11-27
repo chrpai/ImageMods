@@ -1,0 +1,49 @@
+name: build
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cc65, lrzsz, py65
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cc65 lrzsz
+          pip install py65
+      - name: Assemble both builds
+        run: sh src/build.sh
+      - name: Emulator tests
+        working-directory: test
+        env: { TELNET: "1", SWL: "1", ZPRG: ../src/zmodem.prg }
+        run: |
+          python3 tests.py 't_download_single(60000)' 't_download_batch()' 't_upload_single(30720)' 't_upload_batch()' | tee out.txt
+          ! grep -q MISMATCH out.txt
+      # GitHub turns spaces in asset names into dots, so the exact
+      # C64 names go inside a D81 image and a zip.
+      - name: Package
+        run: |
+          mkdir dist
+          python3 tools/mkd81.py dist/zmodem.d81 "++ ZMODEM=src/zmodem.prg" \
+            "S.M.PROTOS=s.m.protos.seq:seq" "S.PROTOS=s.protos.seq:seq"
+          python3 -c "import zipfile; z=zipfile.ZipFile('dist/zmodem.zip','w',zipfile.ZIP_DEFLATED); [z.write(a,b) for a,b in [('src/zmodem.prg','++ zmodem.prg'),('src/zmodem-log.prg','++ zmodem-log.prg'),('s.m.protos.seq','s.m.protos.seq'),('s.protos.seq','s.protos.seq')]]; z.close()"
+          cp src/zmodem.prg src/zmodem-log.prg s.m.protos.seq s.protos.seq dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zmodem
+          path: dist/
+      - name: Release (every push to main)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Build ${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          generate_release_notes: true
+          files: dist/*
