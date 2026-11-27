@@ -1,0 +1,24 @@
+# Build output - releases are built by the GitHub Action, not committed
+*.d81
+*.d64
+*.d71
+*.prg
+*.zip
+*.o
+*.map
+*.lst
+*.lbl
+build/
+out/
+dist/
+
+# Test run files
+test/work/
+__pycache__/
+*.pyc
+
+# Editor / OS
+.vs/
+.vscode/
+Thumbs.db
+.DS_Store

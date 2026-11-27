@@ -1,9 +1,0 @@
-# build output (src/build.sh); releases come from the GitHub Action
-*.o
-*.map
-*.lst
-*.lbl
-*.prg
-# test run files
-test/work/
-__pycache__/
