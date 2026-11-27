@@ -1,0 +1,38 @@
+# Builds ml.rs232.net and runs the driver tests in a 6502 emulator.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cc65 vice
+          pip install py65
+
+      - name: Build
+        run: sh src/build.sh
+
+      - name: Driver tests
+        run: python3 test/test_netdrv.py
+
+      - name: Patch script compiles
+        run: python3 -m py_compile tools/patch_image.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ml.rs232.net
+          path: build/ml.rs232.net.prg
+          if-no-files-found: error
