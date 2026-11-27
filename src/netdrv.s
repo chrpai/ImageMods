@@ -15,7 +15,8 @@
 ;   $0800 init, $0803 enable, $0806 disable, $0809 get, $080C put,
 ;   $080F control (A=$FE drop DTR = hang up; the rest is ignored)
 ;   ring indices: $029B head (written here), $029C tail (moved by get)
-;   carrier: $D009 = $00 carrier, $10 no carrier (ml 3.0 copies it to $07F1)
+;   carrier: $D009 = $10 carrier, $00 no carrier, as Image's SwiftLink driver
+;   sets it (ml 3.0 turns $10 into bit 7 of $07F1, online)
 ;
 ; Relay address: BASIC pokes it into the config block at $0814 (port low,
 ; port high, request flag, then the host name ending in 0; $0812 holds "UN"
@@ -25,7 +26,7 @@
 ; setup goes through.
 ;
 ; Memory: $0800-$0BFF (Image's RS232 driver and buffer pages), $CF00-$CFFF
-; (more code and the 64 byte receive ring) and $1764-$177F (variables);
+; (more code and the 32 byte receive ring) and $1764-$177F (variables);
 ; Image 3.0 uses neither of the last two.
 ;
 ; The UCI is used from the CIA2 timer A NMI (about 60 a second). That NMI is
@@ -156,8 +157,7 @@ init:
 	bpl :-
 	sta HEAD
 	sta TAIL
-	lda #$10
-	sta CARRIER		; no carrier
+	sta CARRIER		; no carrier ($00)
 	lda #$7f
 	sta ICR2		; no CIA2 NMIs but ours
 	lda #<LATCH
@@ -205,11 +205,17 @@ nmi_off:
 	sta ICR2
 	rts
 
-; timer NMI on, unless disabled or a disk channel is open
+; timer NMI on, unless disabled or a disk channel is the current input or
+; output (read from the KERNAL itself, so it can't go stale)
 nmi_on:
 	lda off
-	ora disk
 	bmi :+
+	lda DFLTI
+	cmp #4
+	bcs :+
+	lda DFLTO
+	cmp #4
+	bcs :+
 	lda #$81
 	sta ICR2
 :	rts
@@ -231,11 +237,11 @@ h_save:	jsr disable
 	jmp enable
 h_clrch: jsr disable
 	jsr old_clrch
-	lsr disk		; (bit 7 off)
 	jmp enable
 
-; CHKIN / CHKOUT: device 2 is ours. A disk channel keeps our NMI masked
-; until CLRCHN, so nothing of ours runs between its CHRINs.
+; CHKIN / CHKOUT: device 2 is ours. While a disk channel is the current
+; input or output our NMI stays masked, so nothing of ours runs between its
+; CHRINs; switching to any other device (or CLRCHN) unmasks it.
 h_chkin: ldy #DFLTI
 	.byte $2c		; (skips the next instruction)
 h_ckout: ldy #DFLTO
@@ -251,10 +257,7 @@ h_ckout: ldy #DFLTO
 	sta $0000,y		; current input or output device = 2
 	clc
 	jmp enable
-@other:	cmp #4
-	bcc :+
-	ror disk		; (C=1: bit 7 on)
-:	jsr disable
+@other:	jsr disable
 	cpy #DFLTI
 	bne :+
 	jsr old_chkin
@@ -283,7 +286,7 @@ get:
 	beq @none
 	lda ring,y
 	iny
-	cpy #64
+	cpy #32
 	bcc :+
 	ldy #0
 :	sty TAIL
@@ -410,7 +413,7 @@ tick:
 :	lda TAIL		; room in the ring: tail - head - 1
 	clc
 	sbc HEAD
-	and #$3f
+	and #$1f
 	cmp #8
 	bcc @rts		; (almost) full: TCP holds the relay back
 	pha
@@ -461,6 +464,7 @@ complete:
 	sta state
 	lda #0
 	sta esc
+	sta errs
 	lda #$ff		; hello
 	jsr tx_add
 	lda #$02
@@ -499,8 +503,7 @@ collect:
 	beq @data
 	cmp #2
 	bcs @next		; unknown: ignore
-	eor #1			; 1: carrier on -> $00, 0: off -> $10
-	asl
+	asl			; 1: carrier on -> $10, 0: off -> $00
 	asl
 	asl
 	asl
@@ -510,21 +513,22 @@ collect:
 @next:	dec cnt
 	bne @byte
 @stat:	jsr uci_finish
-	beq @rts		; 00,OK
+	beq @ok			; 00,OK
 	lda stat		; 02,NO DATA is just no data
 	cmp #'0'
-	bne @lost
+	bne @bad
 	lda stat+1
 	cmp #'2'
-	beq @rts
-@lost:	jmp lost
-@rts:	rts
+	beq @ok
+@bad:	jmp bad_stat
+@ok:	lda #0
+	sta errs
+	rts
 
 ; close the socket (if there is one) and drop carrier
 close:
-	lda #$10
-	sta CARRIER
 	lda #0
+	sta CARRIER
 	sta txlen
 	lda state
 	cmp #S_LINK
@@ -613,7 +617,6 @@ vars:
 state:	.res 1
 pend:	.res 1		; 1 READ, 2 OPEN_TCP running
 off:	.res 1		; bit 7: disabled
-disk:	.res 1		; bit 7: a disk channel is open
 dtr:	.res 1		; DTR dropped, not told yet
 innmi:	.res 1
 sock:	.res 1
@@ -628,15 +631,34 @@ save_a:	.res 1
 save_x:	.res 1
 save_y:	.res 1
 stat:	.res 2		; status: the first two characters
+bad:	.res 2		; the last bad status (for a memory dump)
+nbad:	.res 1		; bad statuses so far
+errs:	.res 1		; bad statuses in a row
 vars_end:
 
 .segment "BUF"
 txbuf:	.res TXMAX
 
 ;======================================================================
-; $CF00: more code, then the receive ring ($CFC0, 64 bytes)
+; $CF00: more code, then the receive ring ($CFE0, 32 bytes)
 
 .segment "HIGH"
+
+; a READ or WRITE of ours came back with an error. The Ultimate can fumble
+; one while SoftIEC is busy with the disk; the socket is still fine. Only
+; eight in a row mean the link is gone.
+bad_stat:
+	lda stat
+	sta bad
+	lda stat+1
+	sta bad+1
+	inc nbad
+	inc errs
+	lda errs
+	cmp #8
+	bcc :+
+	jmp lost		; (errs is cleared on the next connect)
+:	rts
 
 open_relay:
 	jsr uci_begin
@@ -692,7 +714,7 @@ ring_put:
 	ldy HEAD
 	sta ring,y
 	iny
-	cpy #64
+	cpy #32
 	bcc :+
 	ldy #0
 :	cpy TAIL
@@ -715,7 +737,7 @@ flush:
 	sta txlen
 	jsr uci_exec
 	beq @rts
-	jmp lost
+	jmp bad_stat
 @rts:	rts
 
 ; wait for a running command of ours and finish it (NMI masked)
@@ -750,4 +772,4 @@ idle_rts:
 	rts
 
 .segment "RING"
-ring:	.res 64
+ring:	.res 32

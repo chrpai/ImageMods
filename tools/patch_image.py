@@ -34,7 +34,7 @@ PATCHES = {
             3097: ('z3$="Reading System Info...":gosub3404',
                    'dr=5:gosub4:a$=dr$+"ml.rs232"+b$:&,7,dv%,2:&,16,a:z3$="Reading System Info...":gosub3404'),
             3510: ('&"{f6}RS232 Device Type:{f6}Enter 0 for User Port{f6}Enter 1 for Swiftlink{f6}> \\g1"',
-                   'gosub3520:&"{f6}RS232 Device Type:{f6}Enter 0 for User Port{f6}Enter 1 for Swiftlink{f6}":ifxuthen&"Enter 2 for Ultimate Net{f6}"'),
+                   'gosub3520:&"{f6}RS232 Device Type:{f6}Enter 0 for User Port{f6}Enter 1 for Swiftlink{f6}":ifxuthen:&"Enter 2 for Ultimate Net{f6}"'),
             3512: ('a=val(an$):ifa<0ora>1then3510',
                    '&"> \\g1":a=val(an$):ifa<0ora>1-xuthen3510'),
         },
@@ -50,7 +50,7 @@ PATCHES = {
             4074: ('a$=" Normal":ifmid$(mt$,11,1)="1"thena$="SwiftLink"',
                    'a$=mid$(" Normal     SwiftLink   Ultimate Net",val(mid$(mt$,11,1))*12+1,12)'),
             4196: ('b$="01":goto4004',
-                   'gosub4450:b$="01":ifxuthen&"{yel}2: {lblu}Ultimate Net (C64 Ultimate){f6}":b$="012"'),
+                   'gosub4450:b$="01":ifxuthen:&"{yel}2: {lblu}Ultimate Net (C64 Ultimate){f6}":b$="012"'),
             4220: ('&"{cyn}Current (Customizable) Init String:{f6}":a$=in$:ifin$="^"thena$="<None>"',
                    'b$="Init String":ifmid$(mt$,11,1)="2"thenb$="Relay (host:port)"'),
             4222: ('&"\\$a{f6}{cyn}Enter New Init String (35 Char. Max.):{f6}RETURN{$a0}to Keep The Same.{f6}"',
@@ -67,11 +67,16 @@ PATCHES = {
         'replace': {
             60035: ('an$=in$:&,15,2:m$=an$:gosub60045',
                     'an$=in$:&,15,2:m$=an$:on-(mid$(mt$,11,1)="2")goto60041:gosub60045'),
+            # stock bug, any interface: the login (i.lo 3114) always calls this
+            # to answer, so with auto-answer the caller got "ata" as text. Only
+            # send ATA while there is no carrier yet ($07F1 bit 7 = carrier).
+            60180: ('onntgoto999:print#131,"ata":return',
+                    'onntgoto999:on-(peek(2033)>127)goto999:print#131,"ata":return'),
         },
         'add': {
             # host up to ":" (29 characters at most), port after it (6400);
             # only if the driver at $0800 is this one ("UN" at $0812)
-            60041: 'a$=in$:b=6400:x=len(a$)+(a$="^"):on-(peek(2066)<>85)goto60395:fori=1tox:ifmid$(a$,i,1)<>":"thennext:goto60043',
+            60041: 'a$=in$:b=6400:x=len(a$)+(a$="^"):on-(peek(2066)<>85)goto60395:on-(x=0)goto60043:fori=1tox:a=asc(mid$(a$,i))and127:if(a>44anda<58anda<>47)or(a>64anda<91)thennext:goto60043',
             60042: 'b=val(mid$(a$,i+1)):x=i-1',
             60043: 'c=.:x=x+(x>29)*(x-29):on-(x=0)goto60044:fori=1tox:a=asc(mid$(a$,i))and127:c=c-(peek(2070+i)<>a):poke2070+i,a:next',
             # 0 after the host, the port, and the request flag if anything changed

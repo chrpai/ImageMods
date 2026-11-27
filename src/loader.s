@@ -7,7 +7,7 @@
 
 .setcpu "6502"
 
-HIGHLEN	= $00c0		; $CF00-$CFBF
+HIGHLEN	= $00e0		; $CF00-$CFDF
 
 .segment "LOADADDR"
 	.word $c000

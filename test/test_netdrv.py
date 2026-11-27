@@ -105,6 +105,12 @@ class C64:
             pass
         for page in range(0xe0, 0xee):
             mem[page << 8] = 0x60          # RTS
+        # CHKIN / CHKOUT / CLRCHN set the current devices, as the KERNAL does
+        for addr, code in ((0xe300, [0xa5, 0xba, 0x85, 0x99, 0x60]),
+                           (0xe400, [0xa5, 0xba, 0x85, 0x9a, 0x60]),
+                           (0xe500, [0xa9, 0x00, 0x85, 0x99, 0xa9, 0x03, 0x85, 0x9a, 0x60])):
+            for i, v in enumerate(code): mem[addr + i] = v
+        mem[0x99] = 0; mem[0x9a] = 3
         mem[0xf30f] = 0xa9; mem[0xf310] = 0x00; mem[0xf311] = 0x60   # FINDFN: found
         mem[0xf31f] = 0x60                                         # SETFN
         mem[CARRIER] = 0x55
@@ -187,7 +193,7 @@ net, c = booted()
 check('NMI vector points at the driver', c.mem[0x318] | c.mem[0x319] << 8 == sym['nmi'])
 check('OPEN vector hooked', c.mem[0x31a] | c.mem[0x31b] << 8 == sym['h_open'])
 check('old OPEN kept behind a JMP', c.mem[sym['hooks'] + 3] == 0x4c and c.mem[sym['hooks'] + 4] == 0x00 and c.mem[sym['hooks'] + 5] == 0xe1)
-check('no carrier at start', c.mem[CARRIER] == 0x10)
+check('no carrier at start', c.mem[CARRIER] == 0x00)
 check('timer NMI enabled', c.icr_mask & 1)
 check('config block at $0814 after "UN"', c.mem[0x812] == ord('U') and c.mem[0x813] == ord('N') and sym['rport'] == 0x0814 and sym['req'] == 0x0816 and sym['host'] == 0x0817)
 
@@ -228,19 +234,19 @@ net, c = linked()
 net.remote = list(b"0\r") + [0xff, 0x01] + list(b"hello") + [0xff, 0xff] + list(b"x") + [0xff, 0x00]
 c.tick(10)
 check('data and escapes', c.get_all() == b"0\rhello\xffx", c.get_all())
-check('carrier off again after $FF $00', c.mem[CARRIER] == 0x10)
+check('carrier off again after $FF $00', c.mem[CARRIER] == 0x00)
 
 net, c = linked()
 net.remote = [0xff, 0x01]
 c.tick(10)
-check('carrier on after $FF $01', c.mem[CARRIER] == 0x00)
+check('carrier on after $FF $01', c.mem[CARRIER] == 0x10)
 
 net, c = linked()
 net.remote = [0xff]
 c.tick(5)
 net.remote = [0x01]
 c.tick(10)
-check('escape split across reads', c.mem[CARRIER] == 0x00)
+check('escape split across reads', c.mem[CARRIER] == 0x10)
 
 # big stream: the 64 byte ring is never overrun
 net, c = linked()
@@ -281,8 +287,17 @@ check('baud rate changes send nothing', net.sent == [0xff, 0x00])
 # relay goes away
 net, c = linked()
 net.closed = True
+c.tick(5)
+net.closed = False
 c.tick(10)
-check('lost link: socket closed, carrier off', net.closes == [5] and c.mem[CARRIER] == 0x10 and c.state() == 1)
+check('one bad status keeps the link', net.closes == [] and c.state() == 3 and c.mem[sym['nbad']] >= 1 and c.mem[sym['errs']] == 0,
+      (net.closes, c.state(), c.mem[sym['nbad']], c.mem[sym['errs']]))
+check('...and leaves the status for a dump', c.mem[sym['bad']] != 0)
+
+net, c = linked()
+net.closed = True
+c.tick(80)
+check('lost link: socket closed, carrier off', net.closes == [5] and c.mem[CARRIER] == 0x00 and c.state() == 1)
 net.closed = False
 c.tick(80)
 check('...and back on the relay', len(net.opens) == 2 and c.state() == 3)
@@ -330,7 +345,7 @@ check('foreign reply acknowledged, then our read', not net.foreign and len(net.r
 
 # no carrier from the relay keeps Image's flag
 net, c = linked()
-check('linked, no caller: no carrier', c.mem[CARRIER] == 0x10)
+check('linked, no caller: no carrier', c.mem[CARRIER] == 0x00)
 
 # KERNAL hooks
 net, c = linked()
@@ -347,14 +362,27 @@ a, x, y, cy = c.call(sym['h_getin'])
 check('...0 when empty', a == 0)
 c.mem[0xba] = 8
 c.call(sym['h_chkin'], 0, 2)
-check('CHKIN disk: NMI masked', not c.icr_mask & 1 and c.mem[sym['disk']] & 0x80)
+check('CHKIN disk: NMI masked', not c.icr_mask & 1 and c.mem[0x99] == 8)
 c.call(sym['h_open'])
 check('...and stays masked through OPEN/CLOSE', not c.icr_mask & 1)
 c.call(sym['h_clrch'])
-check('CLRCHN: NMI back on', c.icr_mask & 1 and not c.mem[sym['disk']] & 0x80)
+check('CLRCHN: NMI back on', c.icr_mask & 1)
 c.mem[0xba] = 3
 c.call(sym['h_ckout'], 0, 3)
 check('CHKOUT screen: NMI on', c.icr_mask & 1)
+
+# a disk channel replaced without CLRCHN doesn't leave the NMI masked
+c.mem[0xba] = 8
+c.call(sym['h_ckout'], 0, 2)
+check('CHKOUT disk: NMI masked', not c.icr_mask & 1)
+c.mem[0xba] = 3
+c.call(sym['h_ckout'], 0, 3)
+check('CHKOUT screen after it, no CLRCHN: NMI on again', c.icr_mask & 1)
+c.mem[0xba] = 8
+c.call(sym['h_chkin'], 0, 2)
+c.mem[0xba] = 0
+c.call(sym['h_chkin'], 0, 0)
+check('CHKIN keyboard after CHKIN disk, no CLRCHN: NMI on again', c.icr_mask & 1)
 
 print('\nall passed' if ok else '\nFAILED')
 sys.exit(0 if ok else 1)
